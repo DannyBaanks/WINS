@@ -115,6 +115,8 @@ func PwshPreamble(d Drives, nativeCwd string) string {
 			" -PSProvider FileSystem -Root " + psQuote(d[l]) + " -Scope Global -ErrorAction SilentlyContinue; ")
 	}
 	b.WriteString(`function global:__wins_native($v) { if ($v -is [string] -and $v -match '^(?:\\\\\?\\)?([A-Za-z]):(?:[\\/](.*))?$') { $r = $global:__wins_drives[$Matches[1].ToLower()]; if ($null -ne $r) { $t = ($Matches[2] -replace '\\', '/'); if ($t) { return ($r.TrimEnd('/') + '/' + $t) } else { return $r } } }; return $v }; `)
+	b.WriteString(psDotnetProxy)
+	b.WriteString("\n")
 	b.WriteString(`function global:Start-Job { [CmdletBinding()] param([string]$Name, [scriptblock]$ScriptBlock, [object[]]$ArgumentList, [scriptblock]$InitializationScript, [string]$WorkingDirectory, [object]$InputObject, [string]$FilePath) $p = @{} + $PSBoundParameters; if ($p.ContainsKey('ArgumentList')) { $p['ArgumentList'] = @($ArgumentList | ForEach-Object { __wins_native $_ }) }; if ($p.ContainsKey('WorkingDirectory')) { $p['WorkingDirectory'] = __wins_native $WorkingDirectory } else { $p['WorkingDirectory'] = (Get-Location -PSProvider FileSystem).ProviderPath }; if ($p.ContainsKey('FilePath')) { $p['FilePath'] = __wins_native $FilePath }; Microsoft.PowerShell.Core\Start-Job @p }; `)
 	if nativeCwd != "" {
 		b.WriteString("Set-Location -LiteralPath " + psQuote(strings.ReplaceAll(d.ToWindows(nativeCwd), "/", `\`)) + " -ErrorAction SilentlyContinue")
