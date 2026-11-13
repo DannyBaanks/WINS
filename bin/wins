@@ -21,6 +21,7 @@ from core.recipes.dotnet import DotNetRecipe
 from core.tester import CleanroomTester
 from core.healers.companion_binaries import CompanionBinaryHealer
 from core.port_context import PortContext
+from core.healers.path_dialect import PathDialectHealer
 from core.local_addon import LocalAddonProject, MetaServer, sync_local_addon, discover_control_port
 
 RECIPES = [
@@ -135,6 +136,23 @@ def cmd_heal_bin(args):
     for err in report["errors"]:
         print(f"  - [error]  {err}")
     print("")
+
+def cmd_heal_paths(args):
+    """Installs (or removes) the desktop <-> cloud path dialect translation."""
+    report = PathDialectHealer().heal(args.target, dry_run=args.dry_run, remove=args.remove)
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        for path in report["written"]:
+            print(f"[WINS:PathDialect] wrote {path}")
+        for src, dst in report["moved"]:
+            print(f"[WINS:PathDialect] moved {src} -> {dst}")
+        for path in report["removed"]:
+            print(f"[WINS:PathDialect] removed {path}")
+        for err in report["errors"]:
+            print(f"[WINS:PathDialect:ERROR] {err}", file=sys.stderr)
+    return 1 if report["errors"] else 0
+
 
 def cmd_port_context(args):
     """Generates the agent-facing host corpus of a transmuted (ported) app."""
@@ -257,6 +275,16 @@ def main():
     # list
     p_list = subparsers.add_parser("list", help="List available transmutation recipes")
     p_list.set_defaults(func=cmd_list)
+
+    # heal-paths
+    p_paths = subparsers.add_parser(
+        "heal-paths",
+        help="Translate filesystem paths between a native desktop and its cloud when the device agent is a Windows PE")
+    p_paths.add_argument("target", help="App install dir or resources dir containing app.asar")
+    p_paths.add_argument("--remove", action="store_true", help="Remove the shim and restore the original behaviour")
+    p_paths.add_argument("--dry-run", action="store_true", help="Report what would be done without writing")
+    p_paths.add_argument("--json", action="store_true", help="Output machine-readable JSON for agents")
+    p_paths.set_defaults(func=cmd_heal_paths)
 
     # heal-bin
     p_heal = subparsers.add_parser(
