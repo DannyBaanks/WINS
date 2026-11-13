@@ -119,6 +119,7 @@ class PathDialectHealer:
         hook = self._template("hook.js")
         preload = (self._template("preload.template.js")
                    .replace("/*@HOOK@*/", hook)
+                   .replace("/*@CONTROLS@*/", self._template("controls.js"))
                    .replace("@APP_PROTOCOL@", self.app_protocol))
         entry = self._template("entry.template.js").replace("@REAL_MAIN@", real_main)
         return {

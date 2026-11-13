@@ -68,4 +68,35 @@ if (process.env.WINS_PATH_DIALECT !== '0') {
   crumb('disabled by WINS_PATH_DIALECT=0');
 }
 
+// Port controls: the renderer's "Reconnect" entry (controls.js) asks for the
+// desktop's own operator restart. The operator manager is the real bundle's
+// singleton (same module file, so the same instance the app uses).
+const operatorManagerFile = path.join(realApp, 'dist', 'agentManager', 'operatorManager.js');
+const portControls = process.env.WINS_PORT_CONTROLS !== '0' && fs.existsSync(operatorManagerFile);
+ipcMain.on('wins-port-controls-config', (event) => {
+  event.returnValue = { operator: portControls };
+});
+if (portControls) {
+  let restarting = null;
+  ipcMain.handle('wins:operator-restart', () => {
+    if (restarting) { return restarting; }
+    restarting = (async () => {
+      try {
+        const { operatorManager } = require(operatorManagerFile);
+        crumb('operator restart requested from the UI');
+        await operatorManager.restart();
+        const state = typeof operatorManager.getState === 'function' ? operatorManager.getState() : {};
+        crumb('operator restart done: running=' + (state && state.running));
+        return { ok: true };
+      } catch (e) {
+        crumb('operator restart failed: ' + (e && e.stack || e));
+        return { ok: false, error: String(e && e.message || e) };
+      } finally {
+        setTimeout(() => { restarting = null; }, 0);
+      }
+    })();
+    return restarting;
+  });
+}
+
 require(realMain);

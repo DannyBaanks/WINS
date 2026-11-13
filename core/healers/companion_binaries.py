@@ -291,6 +291,21 @@ unset MANUS_MCP_STDIO_PARENT_PID
 
 export NODE_OPTIONS="--experimental-sqlite --no-warnings"
 
+# Keep the wineserver outside the desktop's process scope. Started by the
+# first Wine program, it lived in that program's scope: restarting or
+# stopping the desktop killed it and every Wine client of the prefix hung
+# for good (bridge silent, cmd.exe never reporting the operator's exit).
+# A user unit of its own outlives the desktop. WINS_OWN_WINESERVER=0 opts
+# out.
+if [ "${WINS_OWN_WINESERVER:-1}" != "0" ] && command -v systemd-run >/dev/null 2>&1 \\
+   && ! pgrep -u "$(id -u)" -x 'wineserver64|wineserver' >/dev/null 2>&1; then
+    systemd-run --user --quiet --collect --unit "wins-wineserver" \\
+        ${WINEPREFIX:+--setenv=WINEPREFIX="$WINEPREFIX"} \\
+        "$(command -v wineserver)" -f -p >/dev/null 2>&1 || true
+    sleep 0.5
+fi
+
+
 # The operator aborts at startup with "unsupported native runtime mode" for any
 # MANUS_OPERATOR_NATIVE_RUNTIME value other than the empty string or "off".
 # The desktop forwards that variable from the host environment, so a stray
@@ -354,6 +369,8 @@ if [ "${MANUS_OPERATOR_LOCAL_API_FD:-}" = "3" ] && command -v socat >/dev/null 2
     LOG_DIR="${WINS_LOG_DIR:-$HOME/.cache/wins/logs}"
     mkdir -p "$LOG_DIR"
     BRIDGE_LOG="$LOG_DIR/@NAME@-bridge.log"
+    # touch <log dir>/bridge-debug-on to log every bridged line (opt-in).
+    [ -f "$LOG_DIR/bridge-debug-on" ] && export MANUS_BRIDGE_DEBUG=1
     PIDFILE="$LOG_DIR/@NAME@-bridge.pid"
     rm -f "$PIDFILE"
 
@@ -389,6 +406,28 @@ WINS_BRIDGE_EOF
     else
         rm -f "$CONTROL_PORT_FILE"
     fi
+
+    # Instance sweep. Every Wine process of an instance carries this
+    # instance's pipe name (wins-localapi-<shim pid>-<n>) in its environment.
+    # Wine processes leave the shim's process group, so stopping the operator
+    # (or a dead wineserver) left them behind, hung. "stale" kills those of
+    # instances whose shim is gone; "mine" kills this instance's own.
+    wins_sweep() {
+        local f p spid
+        for f in $(grep -a -z -l '^MANUS_OPERATOR_LOCAL_API_PIPE=.*wins-localapi-' /proc/[0-9]*/environ 2>/dev/null); do
+            p="${f#/proc/}"; p="${p%%/*}"
+            [ "$p" = "$BASHPID" ] && continue
+            spid="$(grep -a -z -m1 '^MANUS_OPERATOR_LOCAL_API_PIPE=' "$f" 2>/dev/null | tr -d '\\0')"
+            spid="${spid##*wins-localapi-}"; spid="${spid%%-*}"
+            case "$spid" in ''|*[!0-9]*) continue ;; esac
+            if [ "$1" = mine ]; then
+                [ "$spid" = "$$" ] && [ "$p" != "$$" ] && kill -KILL "$p" 2>/dev/null
+            elif [ "$spid" != "$$" ] && ! kill -0 "$spid" 2>/dev/null; then
+                kill -KILL "$p" 2>/dev/null
+            fi
+        done
+    }
+    wins_sweep stale
 
     # Warm the prefix first. When no wineserver is running (first Wine
     # program since login, or after the desktop's process scope was stopped)
@@ -461,6 +500,34 @@ WINS_BRIDGE_EOF
         export PARENT_PID
     else
         echo "wins-shim: bridge pid not ready; starting without PARENT_PID" >>"$BRIDGE_LOG"
+    fi
+
+    # Watchdog + reviver. The desktop only notices a dead operator when this
+    # shim's process (exec'd into Wine below) exits; a bridge that died or
+    # hung, a socat that gave up or a vanished wineserver otherwise leaves the
+    # device "not connected" forever. Two failed checks in a row (10 s) kill
+    # this instance's Wine processes and the shim; the desktop logs "exited
+    # unexpectedly" and starts a fresh operator. WINS_WATCHDOG=0 disables it.
+    if [ "${WINS_WATCHDOG:-1}" != "0" ]; then
+        (
+            trap - EXIT
+            fails=0
+            while sleep 5; do
+                kill -0 $$ 2>/dev/null || exit 0
+                reason=""
+                port_listening "$BRIDGE_PORT" || reason="bridge not listening"
+                st="$(awk '{print $3}' "/proc/$SOCAT_PID/stat" 2>/dev/null)"
+                if [ -z "$st" ] || [ "$st" = Z ]; then reason="${reason:+$reason, }socat gone"; fi
+                pgrep -u "$(id -u)" -x 'wineserver64|wineserver' >/dev/null 2>&1 || reason="${reason:+$reason, }wineserver gone"
+                if [ -n "$reason" ]; then fails=$((fails + 1)); else fails=0; fi
+                if [ "$fails" -ge 2 ]; then
+                    echo "$(date '+%F %T') wins-watchdog: $reason; restarting the operator" >>"$BRIDGE_LOG"
+                    wins_sweep mine
+                    kill -KILL $$ 2>/dev/null
+                    exit 0
+                fi
+            done
+        ) </dev/null >/dev/null 2>&1 &
     fi
 fi
 
