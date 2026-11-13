@@ -390,8 +390,50 @@ WINS_BRIDGE_EOF
         rm -f "$CONTROL_PORT_FILE"
     fi
 
-    NODE_OPTIONS= wine "$DIR/node.exe" "$(winepath -w "$BRIDGE_JS" 2>/dev/null || printf '%s' "$BRIDGE_JS")" >>"$BRIDGE_LOG" 2>&1 &
-    BRIDGE_UNIX_PID=$!
+    # Warm the prefix first. When no wineserver is running (first Wine
+    # program since login, or after the desktop's process scope was stopped)
+    # the prefix boots (services, explorer, plugplay) while the bridge starts:
+    # the bridge's first node.exe wrote the pidfile and died mid-boot, and the
+    # one left behind hung before listening, so the desktop's local API never
+    # connected ("Este PC" disabled, addon.list timeouts).
+    timeout 120 wine cmd /c exit >/dev/null 2>&1 </dev/null
+
+    # Listening check without connecting: the bridge takes its first TCP
+    # client as the desktop's channel, so a probe connection would steal it.
+    port_listening() {
+        local hex
+        hex="$(printf '%04X' "$1")"
+        awk -v p=":$hex" 'NR > 1 && $4 == "0A" && substr($2, length($2) - 4) == p { f = 1 } END { exit !f }' \\
+            /proc/net/tcp /proc/net/tcp6 2>/dev/null
+    }
+    start_bridge() {
+        rm -f "$PIDFILE"
+        NODE_OPTIONS= wine "$DIR/node.exe" "$(winepath -w "$BRIDGE_JS" 2>/dev/null || printf '%s' "$BRIDGE_JS")" >>"$BRIDGE_LOG" 2>&1 &
+        BRIDGE_UNIX_PID=$!
+    }
+    # Kill every node.exe that runs this bridge on this port (the Wine
+    # launcher PID is not the node process, which gets re-parented).
+    kill_bridge() {
+        local p
+        for p in $(pgrep -f "wins-bridge-@NAME@.js" 2>/dev/null); do
+            if tr '\\0' '\\n' < "/proc/$p/environ" 2>/dev/null | grep -qx "MANUS_BRIDGE_PORT=$BRIDGE_PORT"; then
+                kill "$p" 2>/dev/null
+            fi
+        done
+        kill "$BRIDGE_UNIX_PID" 2>/dev/null
+    }
+    start_bridge
+    for attempt in 1 2; do
+        for _ in $(seq 1 150); do
+            port_listening "$BRIDGE_PORT" && break
+            sleep 0.2
+        done
+        port_listening "$BRIDGE_PORT" && break
+        echo "wins-shim: bridge not listening on $BRIDGE_PORT after 30 s (attempt $attempt); restarting it" >>"$BRIDGE_LOG"
+        kill_bridge
+        sleep 1
+        start_bridge
+    done
     socat FD:3 "TCP:127.0.0.1:$BRIDGE_PORT,retry=300,interval=0.3" >>"$BRIDGE_LOG" 2>&1 &
     SOCAT_PID=$!
     trap 'kill "$BRIDGE_UNIX_PID" "$SOCAT_PID" 2>/dev/null' EXIT
