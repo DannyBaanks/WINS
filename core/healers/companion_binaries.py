@@ -122,6 +122,7 @@ let primary = null;
 let pipeConn = null;
 let closed = false;
 let connected = false;
+const backlog = [];           // [line, origin] received before the pipe was up
 const startedAt = Date.now();
 
 function writePidfile() {
@@ -140,7 +141,15 @@ function die(code) {
 function route(line, origin) {
   if (closed) { return; }
   if (!pipeConn || !pipeConn.writable) {
-    dbg('bridge: drop (no pipe) from ' + origin + ': ' + line.slice(0, 120));
+    // The desktop starts talking as soon as the relay connects, which is
+    // before the operator serves its pipe. Dropping those first requests left
+    // the desktop waiting for answers that never came; hold them instead.
+    if (!connected && backlog.length < 1024) {
+      dbg('bridge: hold (pipe not ready) from ' + origin + ': ' + line.slice(0, 120));
+      backlog.push([line, origin]);
+    } else {
+      dbg('bridge: drop (no pipe) from ' + origin + ': ' + line.slice(0, 120));
+    }
     return;
   }
   dbg('bridge: route ' + origin + ' -> pipe: ' + line.slice(0, 120));
@@ -209,8 +218,10 @@ function connectPipe() {
       });
       p.on('close', () => die(0));
       p.on('error', () => { /* handled by close */ });
-      if (primary) { attachClient(primary, PRIMARY); }
-      for (const socket of controlSockets.values()) { attachClient(socket, CONTROL); }
+      // Clients are attached when they connect. Attaching them again here
+      // registered a second 'data' handler, so every request reached the
+      // operator twice. Only replay what arrived before the pipe was up.
+      for (const [line, origin] of backlog.splice(0)) { route(line, origin); }
     });
     p.once('error', (e) => {
       if (Date.now() > deadline) { console.error('bridge: ' + e.message); die(1); }
@@ -414,7 +425,32 @@ fi
 # on PATH.
 if [ -f "$HOME/.wine/drive_c/MinGit/cmd/git.exe" ]; then
     export WINEPATH="C:\\MinGit\\cmd${WINEPATH:+;$WINEPATH}"
-    export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'
+    # core.fileMode=false: a Windows git cannot read the POSIX executable bit,
+    # so every +x file would be reported as modified (100755 -> 100644).
+    export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' \\
+           GIT_CONFIG_KEY_1=core.fileMode GIT_CONFIG_VALUE_1=false
+fi
+
+# Real home. Wine forces USERPROFILE to C:\\users\\<name> (a directory inside the
+# prefix), so a companion's "Home" root, its default session workspace and
+# its ~/.config state land in the prefix instead of the user's real home,
+# while the native desktop reads and writes the real one. Sessions without an
+# explicit folder then work in an empty fake home and every real path is
+# outside their root. Wine ignores USERPROFILE from the Unix environment, so
+# it is set from inside the Windows side (cmd) right before the companion.
+# Set WINS_REAL_HOME=0 to keep the prefix profile.
+if [ "${WINS_REAL_HOME:-1}" != "0" ]; then
+    WHOME="$(winepath -w "$HOME" 2>/dev/null)"
+    WEXE="$(winepath -w "$EXE" 2>/dev/null)"
+    HOME_BAT="$DIR/.wins-realhome.bat"
+    if [ ! -f "$HOME_BAT" ]; then
+        printf '@echo off\\r\\nset "USERPROFILE=%%WINS_HOME_W%%"\\r\\nset "HOMEDRIVE=%%WINS_HOMEDRIVE_W%%"\\r\\nset "HOMEPATH=%%WINS_HOMEPATH_W%%"\\r\\n"%%WINS_EXE_W%%" %%*\\r\\n' > "$HOME_BAT" 2>/dev/null
+    fi
+    WBAT="$(winepath -w "$HOME_BAT" 2>/dev/null)"
+    if [ -n "$WHOME" ] && [ -n "$WEXE" ] && [ -n "$WBAT" ] && [ -f "$HOME_BAT" ]; then
+        export WINS_HOME_W="$WHOME" WINS_HOMEPATH_W="${WHOME#?:}" WINS_HOMEDRIVE_W="${WHOME%%:*}:" WINS_EXE_W="$WEXE"
+        exec wine cmd /c "$WBAT" "$@"
+    fi
 fi
 
 exec wine "$EXE" "$@"
