@@ -29,6 +29,7 @@ import re
 from typing import Dict, Any, List, Optional
 
 from .native_modules import NativeModuleHealer
+from .native_exec import NativeExecHealer
 
 # Bridge used to hand the local file API (fd 3) to a Windows process under Wine.
 # It writes "<unix-pid>:<windows-pid>" to the pidfile BEFORE listening so the
@@ -422,13 +423,39 @@ WINS_BRIDGE_EOF
 fi
 
 # Git for Windows (MinGit) inside the Wine prefix: PE helpers expect git.exe
-# on PATH.
+# on PATH. With native exec (below) it is only the fallback of the git stub.
 if [ -f "$HOME/.wine/drive_c/MinGit/cmd/git.exe" ]; then
     export WINEPATH="C:\\MinGit\\cmd${WINEPATH:+;$WINEPATH}"
+    export WINS_EXECPROXY_FALLBACK_GIT='C:\\MinGit\\cmd\\git.exe'
     # core.fileMode=false: a Windows git cannot read the POSIX executable bit,
     # so every +x file would be reported as modified (100755 -> 100644).
     export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' \\
            GIT_CONFIG_KEY_1=core.fileMode GIT_CONFIG_VALUE_1=false
+fi
+
+# Native exec (core/healers/native_exec). git.exe / pwsh.exe / powershell.exe
+# resolve to WINS stubs that run the native Linux git and pwsh through
+# wins-execd: MinGit re-hashes a Linux-written index on every status (minutes
+# on a large repo, and the calls piled up), and Wine has no real PowerShell
+# for the agent terminal. WINS_NATIVE_EXEC=0 keeps the Wine-side tools.
+NX_DIR="$DIR/wins-native-exec"
+if [ "${WINS_NATIVE_EXEC:-1}" != "0" ] && [ -x "$NX_DIR/wins-execd" ] && [ -f "$NX_DIR/git.exe" ]; then
+    NX_LOG_DIR="${WINS_LOG_DIR:-$HOME/.cache/wins/logs}"
+    mkdir -p "$NX_LOG_DIR"
+    NX_CFG="$NX_DIR/execproxy-$$.json"
+    rm -f "$NX_CFG"
+    "$NX_DIR/wins-execd" --config "$NX_CFG" --watch-pid $$ --log "$NX_LOG_DIR/native-exec.log" </dev/null >/dev/null 2>&1 &
+    for _ in $(seq 1 50); do [ -s "$NX_CFG" ] && break; sleep 0.1; done
+    WNX="$(winepath -w "$NX_DIR" 2>/dev/null)"
+    if [ -s "$NX_CFG" ] && [ -n "$WNX" ]; then
+        # Per-instance config through the environment; execproxy.json is the
+        # copy a stub reads when its caller scrubbed the environment.
+        cp -f "$NX_CFG" "$NX_DIR/execproxy.json" 2>/dev/null && chmod 600 "$NX_DIR/execproxy.json"
+        export WINS_EXECPROXY_CONFIG="$(winepath -w "$NX_CFG" 2>/dev/null)"
+        export WINEPATH="$WNX${WINEPATH:+;$WINEPATH}"
+    else
+        echo "wins-shim: wins-execd did not start; keeping Wine-side git/pwsh" >>"$NX_LOG_DIR/native-exec.log"
+    fi
 fi
 
 # Real home. Wine forces USERPROFILE to C:\\users\\<name> (a directory inside the
@@ -469,8 +496,9 @@ class CompanionBinaryHealer:
     }
 
     def __init__(self, arch: str = "x64", cache_dir: Optional[str] = None,
-                 manifest_paths: Optional[List[str]] = None):
+                 manifest_paths: Optional[List[str]] = None, native_exec: bool = True):
         self.arch = arch
+        self.native_exec = native_exec
         self.cache_dir = os.path.expanduser(cache_dir or "~/.cache/wins/companions")
         os.makedirs(self.cache_dir, exist_ok=True)
 
@@ -769,5 +797,15 @@ class CompanionBinaryHealer:
                 print(f"[WINS:Companions] [✓] {name}: micro-Wine shim generated (no native build available)")
             except Exception as e:
                 report["errors"].append({"name": name, "reason": str(e)})
+
+        # Wine-shimmed companions spawn git.exe / pwsh.exe; give them the
+        # native tools (see core/healers/native_exec).
+        if report["wine_shimmed"] and self.native_exec:
+            nx = NativeExecHealer().install(bin_dir, dry_run=dry_run)
+            report["native_exec"] = nx
+            if nx["error"]:
+                print(f"[WINS:Companions] [!] native exec not installed: {nx['error']}")
+            else:
+                print(f"[WINS:Companions] [✓] native exec: {', '.join(nx['installed'])}")
 
         return report
