@@ -455,6 +455,15 @@ func main() {
 		*prefix = filepath.Join(home, ".wine")
 	}
 	drives = wire.LoadDrives(*prefix)
+	// Whatever the launcher leaked to us must not reach git/pwsh children.
+	if ents, err := os.ReadDir("/proc/self/fd"); err == nil {
+		for _, e := range ents {
+			var fd int
+			if _, err := fmt.Sscanf(e.Name(), "%d", &fd); err == nil && fd > 2 {
+				syscall.CloseOnExec(fd)
+			}
+		}
+	}
 	// The companion shim exports these for the Wine-side MinGit
 	// (safe.directory=*, core.fileMode=false); native git must not inherit them.
 	for _, kv := range os.Environ() {

@@ -291,6 +291,16 @@ unset MANUS_MCP_STDIO_PARENT_PID
 
 export NODE_OPTIONS="--experimental-sqlite --no-warnings"
 
+# Descriptor hygiene. The desktop hands its children ~100 descriptors that are
+# not close-on-exec (Chromium IPC sockets, GPU caches, IndexedDB, Session):
+# every Wine process, git and pwsh started below inherited them. Keep 0-2 and
+# the local API channel (3); 255 is bash reading this script.
+for _fd in /proc/$$/fd/*; do
+    _fd="${_fd##*/}"
+    case "$_fd" in 0|1|2|3|255|*[!0-9]*) ;; *) eval "exec ${_fd}>&-" 2>/dev/null ;; esac
+done
+unset _fd
+
 # Keep the wineserver outside the desktop's process scope. Started by the
 # first Wine program, it lived in that program's scope: restarting or
 # stopping the desktop killed it and every Wine client of the prefix hung
@@ -553,7 +563,7 @@ if [ "${WINS_NATIVE_EXEC:-1}" != "0" ] && [ -x "$NX_DIR/wins-execd" ] && [ -f "$
     mkdir -p "$NX_LOG_DIR"
     NX_CFG="$NX_DIR/execproxy-$$.json"
     rm -f "$NX_CFG"
-    "$NX_DIR/wins-execd" --config "$NX_CFG" --watch-pid $$ --log "$NX_LOG_DIR/native-exec.log" </dev/null >/dev/null 2>&1 &
+    "$NX_DIR/wins-execd" --config "$NX_CFG" --watch-pid $$ --log "$NX_LOG_DIR/native-exec.log" </dev/null >/dev/null 2>&1 3>&- &
     for _ in $(seq 1 50); do [ -s "$NX_CFG" ] && break; sleep 0.1; done
     WNX="$(winepath -w "$NX_DIR" 2>/dev/null)"
     if [ -s "$NX_CFG" ] && [ -n "$WNX" ]; then
