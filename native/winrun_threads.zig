@@ -228,6 +228,12 @@ pub fn createEvent(manual: bool, initial: bool, name: ?[]const u8) usize {
     return handleOf(o);
 }
 
+/// Public view of the per-process named-object namespace: the loader needs it
+/// to answer ERROR_ALREADY_EXISTS without inventing a second table.
+pub fn hasNamedPublic(kind: Kind, n: []const u8) bool {
+    return hasNamed(kind, n);
+}
+
 fn hasNamed(kind: Kind, n: []const u8) bool {
     for (g_objs) |maybe| {
         if (maybe) |o| {

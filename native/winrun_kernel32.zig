@@ -1793,6 +1793,66 @@ fn DeleteFileA(name: ?[*:0]const u8) callconv(W) u32 {
     return if (linux.errno(rc) == .SUCCESS) 1 else 0;
 }
 
+fn RemoveDirectoryA(lpPathName: ?[*:0]const u8) callconv(W) u32 {
+    var path_buf: [1024]u8 = undefined;
+    const host_path = narrowToTranslatedPath(lpPathName, &path_buf) orelse {
+        setLastError(3);
+        return 0;
+    };
+    const rc = linux.rmdir(host_path.ptr);
+    const e = linux.errno(rc);
+    if (e == .SUCCESS) return 1;
+    setLastError(win32ErrorFromErrno(e));
+    return 0;
+}
+
+fn SetCurrentDirectoryA(lpPathName: ?[*:0]const u8) callconv(W) u32 {
+    var path_buf: [1024]u8 = undefined;
+    const host_path = narrowToTranslatedPath(lpPathName, &path_buf) orelse {
+        setLastError(3);
+        return 0;
+    };
+    std.debug.print("[WINS:Kernel32] SetCurrentDirectoryA(\"{s}\") -> \"{s}\"\n", .{ if (lpPathName) |p| std.mem.span(p) else "(null)", host_path });
+    const rc = linux.chdir(host_path.ptr);
+    const e = linux.errno(rc);
+    if (e == .SUCCESS) return 1;
+    setLastError(win32ErrorFromErrno(e));
+    return 0;
+}
+
+/// DOS date/time (FAT, local time) to a 64-bit FILETIME: 100 ns ticks since
+/// 1601-01-01 UTC. The guest passes the packed 16-bit FAT fields, so the day
+/// arithmetic is done here instead of asking the host for a timezone.
+fn DosDateTimeToFileTime(wFatDate: u16, wFatTime: u16, lpFileTime: ?*u64) callconv(W) i32 {
+    const out = lpFileTime orelse {
+        setLastError(87);
+        return 0;
+    };
+    const year: i64 = 1980 + @as(i64, (wFatDate >> 9) & 0x7F);
+    const month: i64 = (wFatDate >> 5) & 0x0F;
+    const day: i64 = wFatDate & 0x1F;
+    const hour: i64 = (wFatTime >> 11) & 0x1F;
+    const minute: i64 = (wFatTime >> 5) & 0x3F;
+    const second: i64 = (wFatTime & 0x1F) * 2;
+    if (month < 1 or month > 12 or day < 1 or day > 31 or hour > 23 or minute > 59) {
+        setLastError(13); // ERROR_INVALID_DATA
+        return 0;
+    }
+    // Days since 1970-01-01 (Hinnant's days_from_civil).
+    const y = if (month <= 2) year - 1 else year;
+    const era = @divFloor(y, 400);
+    const yoe = y - era * 400;
+    const mp = if (month > 2) month - 3 else month + 9;
+    const doy = @divFloor(153 * mp + 2, 5) + day - 1;
+    const doe = yoe * 365 + @divFloor(yoe, 4) - @divFloor(yoe, 100) + doy;
+    const days_since_epoch = era * 146097 + doe - 719468;
+    const secs = days_since_epoch * 86400 + hour * 3600 + minute * 60 + second;
+    // 11644473600 s separate 1601-01-01 from 1970-01-01.
+    const ft: u64 = @intCast((secs + 11644473600) * 10_000_000);
+    out.* = ft;
+    return 1;
+}
+
 fn SetFileTime(h: usize, ctime: ?*const u64, atime: ?*const u64, mtime: ?*const u64) callconv(W) u32 {
     _ = h;
     _ = ctime;
@@ -4453,6 +4513,9 @@ pub fn lookup(name: []const u8) ?usize {
     if (std.mem.eql(u8, name, "CreateFileA")) return @intFromPtr(&CreateFileA);
     if (std.mem.eql(u8, name, "DeleteFileW")) return @intFromPtr(&DeleteFileW);
     if (std.mem.eql(u8, name, "DeleteFileA")) return @intFromPtr(&DeleteFileA);
+    if (std.mem.eql(u8, name, "RemoveDirectoryA")) return @intFromPtr(&RemoveDirectoryA);
+    if (std.mem.eql(u8, name, "SetCurrentDirectoryA")) return @intFromPtr(&SetCurrentDirectoryA);
+    if (std.mem.eql(u8, name, "DosDateTimeToFileTime")) return @intFromPtr(&DosDateTimeToFileTime);
     if (std.mem.eql(u8, name, "SetFileTime")) return @intFromPtr(&SetFileTime);
     if (std.mem.eql(u8, name, "SetFileAttributesW")) return @intFromPtr(&SetFileAttributesW);
     if (std.mem.eql(u8, name, "GetFileAttributesW")) return @intFromPtr(&GetFileAttributesW);
