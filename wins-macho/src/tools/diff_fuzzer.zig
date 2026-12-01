@@ -16,6 +16,7 @@ const FuzzMode = enum {
     lines,
     json,
     math,
+    sql,
 };
 
 const RunResult = struct {
@@ -156,6 +157,31 @@ fn genMath(r: std.Random, out: *std.ArrayList(u8), a: std.mem.Allocator) !void {
     }
 }
 
+fn genSql(r: std.Random, out: *std.ArrayList(u8), a: std.mem.Allocator) !void {
+    try out.appendSlice(a, "CREATE TABLE t(id INTEGER PRIMARY KEY, grp TEXT, val INTEGER);\n");
+    const grps = [_][]const u8{ "alpha", "beta", "gamma", "delta" };
+    const n_rows = 4 + r.uintLessThan(usize, 20);
+    try out.appendSlice(a, "BEGIN;\n");
+    var nb: [256]u8 = undefined;
+    for (1..n_rows + 1) |id| {
+        const g = grps[r.uintLessThan(usize, grps.len)];
+        const v: i32 = r.intRangeAtMost(i32, -1000, 1000);
+        const stmt = std.fmt.bufPrint(&nb, "INSERT INTO t VALUES ({d}, '{s}', {d});\n", .{ id, g, v }) catch continue;
+        try out.appendSlice(a, stmt);
+    }
+    try out.appendSlice(a, "COMMIT;\n");
+    // Exercise transactional rollback
+    try out.appendSlice(a, "BEGIN; DELETE FROM t WHERE id = 1; INSERT INTO t VALUES (999, 'tmp', 42); ROLLBACK;\n");
+    // Exercise update + index + aggregation + window + JSON + string funcs
+    const delta_v: i32 = r.intRangeAtMost(i32, -50, 50);
+    const upd = std.fmt.bufPrint(&nb, "UPDATE t SET val = val + ({d}) WHERE (id % 2) = 0;\n", .{delta_v}) catch "";
+    try out.appendSlice(a, upd);
+    try out.appendSlice(a, "CREATE INDEX idx_t_grp ON t(grp, val);\n");
+    try out.appendSlice(a, "SELECT grp, count(*), sum(val), min(val), max(val) FROM t GROUP BY grp ORDER BY grp;\n");
+    try out.appendSlice(a, "SELECT id, grp, val, sum(val) OVER (PARTITION BY grp ORDER BY id) FROM t ORDER BY id;\n");
+    try out.appendSlice(a, "SELECT json_object('n', count(*), 'total', sum(abs(val))) FROM t;\n");
+}
+
 fn firstDiffIndex(a: []const u8, b: []const u8) usize {
     const lim = @min(a.len, b.len);
     for (0..lim) |i| {
@@ -204,7 +230,7 @@ pub fn main(init: std.process.Init) !void {
             try lib_dirs.append(gpa, args[i]);
         } else if (std.mem.eql(u8, a, "--mode") and i + 1 < args.len) {
             i += 1;
-            if (std.mem.eql(u8, args[i], "stdin")) mode = .stdin else if (std.mem.eql(u8, args[i], "lines")) mode = .lines else if (std.mem.eql(u8, args[i], "json")) mode = .json else if (std.mem.eql(u8, args[i], "math")) mode = .math else return error.InvalidMode;
+            if (std.mem.eql(u8, args[i], "stdin")) mode = .stdin else if (std.mem.eql(u8, args[i], "lines")) mode = .lines else if (std.mem.eql(u8, args[i], "json")) mode = .json else if (std.mem.eql(u8, args[i], "math")) mode = .math else if (std.mem.eql(u8, args[i], "sql")) mode = .sql else return error.InvalidMode;
         } else if (std.mem.eql(u8, a, "--iterations") and i + 1 < args.len) {
             i += 1;
             iterations = try std.fmt.parseInt(u32, args[i], 10);
@@ -222,7 +248,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     const loader = loader_path orelse {
-        std.debug.print("Usage: wins_macho_diff --loader <wins_macho> --macho <bin> --oracle <native_bin> [--mode stdin|lines|json|math] [--iterations N] [--seed S] [--lib-dir D] [--expect-divergence] [--ignore-stderr] [-- target_args...]\n", .{});
+        std.debug.print("Usage: wins_macho_diff --loader <wins_macho> --macho <bin> --oracle <native_bin> [--mode stdin|lines|json|math|sql] [--iterations N] [--seed S] [--lib-dir D] [--expect-divergence] [--ignore-stderr] [-- target_args...]\n", .{});
         std.process.exit(2);
     };
     const macho = macho_path orelse return error.MissingMachO;
@@ -283,6 +309,10 @@ pub fn main(init: std.process.Init) !void {
             },
             .math => blk: {
                 try genMath(r, &gen_list, a);
+                break :blk gen_list.items;
+            },
+            .sql => blk: {
+                try genSql(r, &gen_list, a);
                 break :blk gen_list.items;
             },
         };

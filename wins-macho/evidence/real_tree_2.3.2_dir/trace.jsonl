@@ -1,0 +1,9 @@
+{"ts_ns": 145690771067620, "rel_us": 9652, "event": "START", "detail": "target=/tmp/wins-macho-corpus/tree/2.3.2/bin/tree run_id=real_tree_2.3.2_dir"}
+{"ts_ns": 145690772491086, "rel_us": 11075, "event": "IMAGE_MAPPED", "detail": "base=0x7d847b7a8000 slide=138003665813504 segs=5"}
+{"ts_ns": 145690772583421, "rel_us": 11167, "event": "ENTRYPOINT_RESOLVED", "detail": "entryoff=0x5b64 entry_address=0x7d847b7adb64"}
+{"ts_ns": 145690772896383, "rel_us": 11480, "event": "DYLIB_GRAPH_READY", "detail": "images=1 deps=1"}
+{"ts_ns": 145690775192191, "rel_us": 13776, "event": "FIXUPS_APPLIED", "detail": "images=1"}
+{"ts_ns": 145690775299575, "rel_us": 13884, "event": "IMPORTS_RESOLVED", "detail": "symbols=63"}
+{"ts_ns": 145690775655429, "rel_us": 14239, "event": "TRANSFER_CONTROL", "detail": "rip=0x7d847b7adb64 seccomp_trap=true"}
+{"ts_ns": 145690775764565, "rel_us": 14349, "event": "FIRST_EXTERNAL_CALL", "detail": "symbol=_malloc"}
+{"ts_ns": 145690776186174, "rel_us": 14770, "event": "EXIT", "detail": "return_code=0"}

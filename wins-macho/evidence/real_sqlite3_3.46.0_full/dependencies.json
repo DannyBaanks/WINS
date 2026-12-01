@@ -1,0 +1,6 @@
+[
+  {"requested": "@@HOMEBREW_PREFIX@@/opt/readline/lib/libreadline.8.dylib", "resolved": "darwin-shim://libSystem.B.dylib", "kind": "DARWIN_SHIM"},
+  {"requested": "/usr/lib/libncurses.5.4.dylib", "resolved": "darwin-shim://libSystem.B.dylib", "kind": "DARWIN_SHIM"},
+  {"requested": "/usr/lib/libz.1.dylib", "resolved": "libz.so.1", "kind": "LINUX_NATIVE_LIB"},
+  {"requested": "/usr/lib/libSystem.B.dylib", "resolved": "darwin-shim://libSystem.B.dylib", "kind": "DARWIN_SHIM"}
+]

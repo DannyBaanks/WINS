@@ -1,0 +1,162 @@
+# Real-world macOS corpus under WINS-MachO — 2026-12-01
+
+Status of third-party, Homebrew-built macOS `x86_64` binaries executed natively on
+Linux by `wins-macho`. Everything below is reproducible on this machine with the
+commands in [Reproduce](#reproduce); raw run output lives under `evidence/`.
+
+The fixtures (`fixtures/target_*`) are hand-written probes. This note covers the
+next step: software that was compiled by a normal macOS toolchain, links real
+system dylibs, uses Homebrew's prefix, and was never written to be emulated.
+
+## Corpus
+
+| Tool | Bottle | Binary SHA-256 | Size | Built with |
+|---|---|---|---|---|
+| SQLite CLI 3.46.0 | `homebrew/core/sqlite`, tag `3.46.0.sonoma` | `4fe9e9b3b69e4b5dad1a70777a21f426d64c3db00b96e5d678ddc656949b29cf` | 1,491,200 B | macOS 14.4, clang 15.3 (`x86_64`, penryn) |
+| tree 2.3.2 | `homebrew/core/tree`, tag `2.3.2.sonoma` | `a09ca6fad069d53e93cb2aa81ec38bebfb81bbb0a2a29817ceb187368d69f374` | 73,472 B | macOS Sonoma, clang |
+
+Bottles are **not vendored** (root `.gitignore` forbids tracking binaries).
+`tools/fetch_real_corpus.sh` re-downloads the exact OCI layers from public GHCR,
+pins the layer SHA-256 and verifies the extracted binaries:
+
+```bash
+cd wins-macho
+./tools/fetch_real_corpus.sh                       # -> /tmp/wins-macho-corpus
+./tools/fetch_real_corpus.sh /some/other/prefix    # or any prefix
+```
+
+## SQLite 3.46.0 CLI
+
+`sqlite3` is a good Darwin-ABI stress test: it uses `statfs$INODE64` to decide
+whether the filesystem supports POSIX locks, recursive `pthread_mutex`, the
+Darwin `malloc_zone_t` vtable, `fcntl` flock translation, WAL shared memory,
+`readline`/`.dump` text output and an interactive prompt.
+
+| Run | Command | Result | Evidence |
+|---|---|---|---|
+| Identify | `sqlite3 --version` | `3.46.0 2024-05-23 ... (64-bit)`, exit 0, 187 imports resolved, 4 dependencies | `evidence/real_sqlite3_3.46.0_version/` |
+| Workload | WAL, window functions, recursive CTE, JSON, `PRAGMA integrity_check`, `.tables`, `.schema` | exit 0; stdout byte-identical to Linux `sqlite3` 3.53.2 on the same script (`oracle_diff.txt` empty) | `evidence/real_sqlite3_3.46.0_workload/` (script in `workload.sql`, loader/oracle stdout + diff) |
+| Advanced | FTS5 virtual table + `MATCH`, `ATTACH`, `VACUUM INTO`, `SAVEPOINT`/`ROLLBACK TO`, `PRAGMA mmap_size`, `locking_mode=EXCLUSIVE`, `temp_store=FILE`, cross join | exit 0; stdout byte-identical to the Linux oracle | `evidence/real_sqlite3_3.46.0_adv/` (script in `workload.sql` = `docs/advanced.sql`) |
+| Persistence | reopen the WAL database in a new process, `.dump` | exit 0; rows and dump text correct | `evidence/real_sqlite3_3.46.0_full/`, `..._reopen/`, `..._dump/` |
+| Interaction | pty session (`script -qec ...`), prompt, `.tables`, `SELECT`, `.quit` | prompt and query results printed, exit 0 | transcript in this note (below) |
+| Blob I/O | `zeroblob(1 MiB)`, `randomblob(512 KiB)`, duplicate row, `integrity_check` | `512000|blob`, `2|513000`, `ok` — identical to the oracle | this note |
+
+Interactive transcript (pty, `readline` shim active because `isatty(0)`):
+
+```text
+$ script -qec "./zig-out/bin/wins_macho .../sqlite3 /tmp/i.db" /dev/null <<'EOF'
+CREATE TABLE x(a);
+INSERT INTO x VALUES(42);
+.tables
+SELECT a FROM x;
+.quit
+EOF
+SQLite version 3.46.0 2024-05-23 13:25:27
+Enter ".help" for usage hints.
+sqlite> sqlite> sqlite> x
+sqlite> 42
+```
+
+Note that the SQLite *bottle* is 3.46.0 while the Linux oracle is 3.53.2. The
+differential runs compare behaviour on the generated SQL, not the version banner:
+the banner is checked against the expected 3.46.0 string, and every other seeded
+input is compared against the Linux binary's output.
+
+## tree 2.3.2
+
+After PR #7 the remaining defect was `tree --version` dying with `SIGSEGV`
+(`rdi=0x0` after `_strlen`) while `tree -L 2` worked. With the current shim set
+the same binary (same SHA-256) completes both:
+
+```text
+$ wins_macho .../tree/2.3.2/bin/tree -L 1 .../tree
+.../tree
+└── 2.3.2
+
+2 directories, 0 files
+
+$ wins_macho .../tree/2.3.2/bin/tree --version
+tree v2.3.2 © 1996 - 2026 by Steve Baker, Thomas Moore, Francesc Rocher, Florian Sesser, Kyosuke Tokoro
+```
+
+Both exit 0 (`evidence/real_tree_2.3.2_version/`, `evidence/real_tree_2.3.2_dir/`).
+This note does not claim which shim fixed the crash; it records that the defect is
+no longer reproducible on this corpus.
+
+## Differential execution against a native oracle
+
+`wins_macho_diff` runs the same generated input through the loader and through a
+native Linux binary and compares exit status, stdout and stderr byte-for-byte
+(`src/tools/diff_fuzzer.zig`, `--mode sql`).
+
+```text
+$ wins_macho_diff --loader ./zig-out/bin/wins_macho \
+    --macho .../sqlite/3.46.0/bin/sqlite3 \
+    --oracle "$(command -v sqlite3)" \
+    --mode sql --iterations 100 --seed 20261201 :memory:
+MATCHED iterations=100 seed=0x1352951 mode=sql stdout_bytes=34620 elapsed_ms=1987
+```
+
+Raw log with hashes: `evidence/real_sqlite3_3.46.0_diff_sql100/run.txt`.
+
+## Darwin ABI surface added for this corpus
+
+42 new shim entry points in `src/darwin/shims.zig` plus `DarwinStatfs64` in
+`src/darwin/filesystem.zig` (exact 2168-byte layout, `MNT_LOCAL` in `f_flags`):
+
+- **Filesystem**: `statfs$INODE64`, `fstatfs$INODE64`, `getmntinfo`; `fcntl`
+  with Darwin `struct flock` (24 B) ↔ Linux (32 B), `F_GETLK/F_SETLK/F_SETLKW`,
+  `F_GETPATH`, `F_FULLFSYNC`/`F_BARRIERFSYNC`, `O_*` flag translation; `pread`,
+  `pwrite`, `fsync`, `ftruncate`, `flock`, `rmdir`, `symlink`, `utimes`,
+  `futimes`, `fsctl` (`ENOTSUP` on non-APFS).
+- **Threads**: `pthread_mutexattr_init/destroy/settype` with Darwin
+  `PTHREAD_MUTEX_RECURSIVE=2` → Linux `1` translation, `pthread_mutex_trylock`,
+  Darwin-initialised mutex detection (`ensureMutexInit`).
+- **Allocator**: `malloc_default_zone`/`malloc_create_zone` backed by a real
+  `malloc_zone_t` vtable (`malloc`, `calloc`, `valloc`, `memalign`, `size`,
+  `free`, `destroy`, `pressure_relief`), `malloc_size`, `malloc_zone_*`,
+  `malloc_set_zone_name`.
+- **Text/CLI**: minimal `readline`/`add_history`/`read_history`/`write_history`/
+  `stifle_history`/`rl_completion_matches` + `rl_attempted_completion_*` data,
+  `strlcpy_chk`, `strlcat_chk`, `memmove_chk`, `confstr`, `getrusage`,
+  `ioctl` (`TIOCGWINSZ`, `FIONREAD`, …).
+- **Runtime bits**: `dlclose`, `dlerror`, `gethostuuid`, `srandomdev`, `atof`,
+  `strtoll`, `trunc`, `sqrt`, `strcspn`.
+
+## Limits (NOT_DEMONSTRATED)
+
+- One machine, one Linux userland; behaviour is verified as far as the runs above.
+- No AppKit/CoreGraphics/GUI program, no real `/System/Library/Frameworks`
+  Foundation binary, no Apple `libswiftCore.dylib` — the Swift fixtures link
+  against reimplemented Swift ABI shims, not Apple's runtime.
+- `arm64` Mach-O is still inspect-only (`IncompatibleArchitecture`).
+- The `readline` shim has no line editing or tab completion; interactive use is
+  "read a line, echo the prompt".
+- No multi-process SQLite concurrency (two writers on one WAL database) was
+  exercised; WAL works single-process.
+- The SQL differential compares 100 seeded scripts, not an exhaustive semantic
+  equivalence proof between SQLite 3.46.0 and 3.53.2.
+
+## Reproduce
+
+```bash
+cd wins-macho
+zig build && zig build test
+./tools/fetch_real_corpus.sh
+./tools/gate_real_corpus.sh          # 6 checks; exits non-zero on any divergence
+```
+
+`gate_real_corpus.sh` runs the version banner, both SQL workloads against the
+Linux oracle, both `tree` invocations and the 100-iteration SQL differential.
+The explicit commands, if you want each artifact:
+
+```bash
+C=/tmp/wins-macho-corpus
+./zig-out/bin/wins_macho --run-id repro_sqlite_ver   "$C/sqlite/3.46.0/bin/sqlite3" --version
+./zig-out/bin/wins_macho --run-id repro_sqlite_work  "$C/sqlite/3.46.0/bin/sqlite3" /tmp/wl.db < docs/workload.sql
+./zig-out/bin/wins_macho --run-id repro_tree_dir     "$C/tree/2.3.2/bin/tree" -L 1 "$C/tree"
+./zig-out/bin/wins_macho --run-id repro_tree_ver     "$C/tree/2.3.2/bin/tree" --version
+./zig-out/bin/wins_macho_diff --loader ./zig-out/bin/wins_macho \
+    --macho "$C/sqlite/3.46.0/bin/sqlite3" \
+    --oracle "$(command -v sqlite3)" --mode sql --iterations 100 --seed 20261201 :memory:
+```

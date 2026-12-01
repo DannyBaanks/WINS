@@ -82,7 +82,9 @@ Key subsystems built in Zig inside `winrun64` to reach in-game rendering:
    bridge). `winrun32 --imports prog.exe` says which imports resolve and which Windows DLLs have no library yet. See
    [`libs/README.md`](./libs/README.md).
 6. **Run `x86_64` macOS Mach-O binaries directly on Linux** (`wins-macho`) — Zig Mach-O loader, minimal `dyld`,
-   Objective-C 2.0 runtime, and Darwin ABI / `seccomp-bpf` syscall translation. See [`wins-macho/`](./wins-macho/).
+   Objective-C 2.0 runtime, and Darwin ABI / `seccomp-bpf` syscall translation. Real Homebrew `sqlite3` (SQL, WAL,
+   FTS5, pty prompt) and `tree` binaries run natively, with a differential gate against a Linux oracle.
+   See [`wins-macho/`](./wins-macho/).
 7. **Tell you when it will not work** — with numbers (see 3ds Max below).
 
 ---
@@ -425,8 +427,9 @@ zig build && zig build test
 | Custom `x86_64` Mach-O (`target_a_nostdlib`, `target_b_main` + `@rpath/libhelper.dylib`, `target_c_cli`, `target_e_darwin_apis`) | **DEMONSTRATED** | Executes natively on Linux; `pthread_create`, `stat`, `sysctlbyname`, `mach_absolute_time`, `dlopen`/`dlsym` verified |
 | Objective-C 2.0 ARC Mach-O (`target_f_objc.m`) | **DEMONSTRATED** | `[Greeter add:10 to:5]`, `[Greeter alloc]`, `initWithFactor:3`, `[g scale:15]` -> `objc class=15 instance_scaled=45` (exit 45) |
 | Darwin BSD syscall vs Mach trap boundary (`target_c_syscall_probe`) | **DEMONSTRATED / BLOCKED** | `0x2000004` (`SYS_write`) executes; `0x100001a` (`mach_reply_port`) traps cleanly as `SIGSYS` (`crash.json`) |
-| Third-party macOS Sonoma CLI (`tree 2.3.2` from Homebrew, `LC_DYLD_CHAINED_FIXUPS`) | **PARTIAL (DEMONSTRATED / BLOCKED)** | `tree -L 2 /tmp/brew-probe` lists real Linux directories and exits `0`; `tree --version` hits `SIGSEGV` (`rdi=0x0` after `_strlen`) |
-| `Foundation` / `AppKit` / `libswiftCore` / `arm64` execution | **NOT_DEMONSTRATED** | `arm64` binaries are inspectable via `--inspect-only` and rejected for execution (`IncompatibleArchitecture`) |
+| Third-party macOS Sonoma CLI (`tree 2.3.2` from Homebrew, `LC_DYLD_CHAINED_FIXUPS`) | **DEMONSTRATED** | `tree -L 1 <dir>` lists real Linux directories and `tree --version` prints its banner, both exit `0`; the `--version` `SIGSEGV` reported after PR #7 is no longer reproducible with this binary (`evidence/real_tree_2.3.2_*`) |
+| Homebrew SQLite 3.46.0 CLI (`x86_64`, Sonoma) | **DEMONSTRATED** | `--version` (187 imports resolved), WAL, window functions, recursive CTE, JSON, FTS5 `MATCH`, `ATTACH`, `VACUUM INTO`, savepoints, `mmap_size`, `locking_mode=EXCLUSIVE`, `.dump`, `integrity_check`, pty prompt; stdout byte-identical to Linux `sqlite3` 3.53.2 on the same scripts, and 100/100 seeded differential SQL runs **MATCHED**. See [`wins-macho/docs/REAL_CORPUS_2026-12-01.md`](./wins-macho/docs/REAL_CORPUS_2026-12-01.md) and `evidence/real_sqlite3_3.46.0_*` |
+| Real `Foundation` / `AppKit` / Apple `libswiftCore` / `arm64` execution | **NOT_DEMONSTRATED** | The Swift/Foundation fixtures link against reimplemented Swift ABI and selector shims, not Apple's frameworks; `arm64` binaries are inspectable via `--inspect-only` and rejected for execution (`IncompatibleArchitecture`) |
 
 ---
 

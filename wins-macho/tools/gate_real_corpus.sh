@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# WINS-MachO real-corpus gate.
+#
+# Runs the Homebrew macOS x86_64 SQLite CLI and the tree CLI under wins_macho and
+# compares the SQL workloads against a native Linux sqlite3 oracle. Fails on any
+# divergence. The corpus is fetched (SHA-256 pinned) by tools/fetch_real_corpus.sh.
+#
+# Usage: tools/gate_real_corpus.sh [corpus_prefix]
+# Requirements: zig build has produced zig-out/bin/wins_macho{,_diff}; a Linux
+# sqlite3 for the oracle (the differential step is skipped if absent).
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+ROOT="$PWD"
+CORPUS="${1:-/tmp/wins-macho-corpus}"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+[ -x zig-out/bin/wins_macho ] || { echo "build first: zig build" >&2; exit 2; }
+[ -x "$CORPUS/sqlite/3.46.0/bin/sqlite3" ] || "$ROOT/tools/fetch_real_corpus.sh" "$CORPUS"
+[ -x "$CORPUS/tree/2.3.2/bin/tree" ] || "$ROOT/tools/fetch_real_corpus.sh" "$CORPUS"
+
+SQLITE3="$CORPUS/sqlite/3.46.0/bin/sqlite3"
+TREE="$CORPUS/tree/2.3.2/bin/tree"
+ORACLE="${SQLITE3_ORACLE:-$(command -v sqlite3 || true)}"
+if [ -z "$ORACLE" ] && [ -x "$HOME/miniconda/bin/sqlite3" ]; then ORACLE="$HOME/miniconda/bin/sqlite3"; fi
+fails=0
+
+ok()  { echo "PASS  $*"; }
+bad() { echo "FAIL  $*" >&2; fails=$((fails + 1)); }
+
+# 1. Version banner must be the real 3.46.0 string.
+ver="$(./zig-out/bin/wins_macho --quiet --no-evidence "$SQLITE3" --version)"
+case "$ver" in
+    3.46.0*) ok "sqlite3 --version: $ver" ;;
+    *)       bad "sqlite3 --version returned: $ver" ;;
+esac
+
+# 2. Workloads: loader stdout must equal the Linux oracle byte-for-byte.
+LOADER="$ROOT/zig-out/bin/wins_macho"
+for script in docs/workload.sql docs/advanced.sql; do
+    [ -f "$ROOT/$script" ] || continue
+    rm -rf "$TMP/loader" "$TMP/oracle"
+    mkdir -p "$TMP/loader" "$TMP/oracle"
+    if [ -n "$ORACLE" ]; then
+        ( cd "$TMP/loader" && "$LOADER" --quiet --no-evidence "$SQLITE3" db.sqlite < "$ROOT/$script" > out.txt 2>/dev/null )
+        ( cd "$TMP/oracle" && "$ORACLE" db.sqlite < "$ROOT/$script" > out.txt 2>&1 )
+        if cmp -s "$TMP/loader/out.txt" "$TMP/oracle/out.txt"; then
+            ok "$(basename "$script"): loader == oracle ($(wc -l < "$TMP/loader/out.txt") lines)"
+        else
+            bad "$(basename "$script"): stdout diverges from oracle"
+            diff -u "$TMP/oracle/out.txt" "$TMP/loader/out.txt" | head -40 >&2 || true
+        fi
+    else
+        ( cd "$TMP/loader" && "$LOADER" --quiet --no-evidence "$SQLITE3" db.sqlite < "$ROOT/$script" >/dev/null 2>&1 ) &&
+            ok "$(basename "$script"): exit 0 (no oracle installed)" ||
+            bad "$(basename "$script"): non-zero exit"
+    fi
+done
+
+# 3. tree: directory listing and --version both exit 0.
+./zig-out/bin/wins_macho --quiet --no-evidence "$TREE" -L 1 "$CORPUS/tree" >/dev/null 2>&1 &&
+    ok "tree -L 1" || bad "tree -L 1"
+./zig-out/bin/wins_macho --quiet --no-evidence "$TREE" --version >/dev/null 2>&1 &&
+    ok "tree --version" || bad "tree --version"
+
+# 4. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
+if [ -n "$ORACLE" ]; then
+    line="$(./zig-out/bin/wins_macho_diff --loader ./zig-out/bin/wins_macho --macho "$SQLITE3" \
+        --oracle "$ORACLE" --mode sql --iterations 100 --seed 20261201 :memory: 2>&1 | tail -1)"
+    case "$line" in
+        MATCHED*) ok "diff-fuzz sql 100 iters: $line" ;;
+        *)        bad "diff-fuzz sql: $line" ;;
+    esac
+else
+    echo "SKIP  diff-fuzz (no Linux sqlite3 oracle)"
+fi
+
+echo
+if [ "$fails" -ne 0 ]; then echo "GATE FAILED ($fails)"; exit 1; fi
+echo "GATE PASSED"
