@@ -1,0 +1,9 @@
+{"ts_ns": 145690449615447, "rel_us": 9688, "event": "START", "detail": "target=/tmp/wins-macho-corpus/sqlite/3.46.0/bin/sqlite3 run_id=real_sqlite3_3.46.0_full"}
+{"ts_ns": 145690455244758, "rel_us": 15317, "event": "IMAGE_MAPPED", "detail": "base=0x7eed99003000 slide=139554644307968 segs=5"}
+{"ts_ns": 145690455338596, "rel_us": 15411, "event": "ENTRYPOINT_RESOLVED", "detail": "entryoff=0xa27e entry_address=0x7eed9900d27e"}
+{"ts_ns": 145690455689851, "rel_us": 15763, "event": "DYLIB_GRAPH_READY", "detail": "images=1 deps=4"}
+{"ts_ns": 145690461213853, "rel_us": 21287, "event": "FIXUPS_APPLIED", "detail": "images=1"}
+{"ts_ns": 145690461340272, "rel_us": 21413, "event": "IMPORTS_RESOLVED", "detail": "symbols=187"}
+{"ts_ns": 145690461646983, "rel_us": 21720, "event": "TRANSFER_CONTROL", "detail": "rip=0x7eed9900d27e seccomp_trap=true"}
+{"ts_ns": 145690461770457, "rel_us": 21843, "event": "FIRST_EXTERNAL_CALL", "detail": "symbol=_atexit"}
+{"ts_ns": 145690469652965, "rel_us": 29726, "event": "EXIT", "detail": "return_code=0"}

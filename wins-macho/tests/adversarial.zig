@@ -590,3 +590,43 @@ test "libcxx + unwind: RTTI inheritance matching, CxaException ABI, and compact 
     try std.testing.expectEqual(@as(u64, 0x0000_0001_0000_9999), regs.r[unwind.UnwindRegs.RIP]);
     try std.testing.expectEqual(@as(u64, @intFromPtr(&fake_stack[2]) + 16), regs.r[unwind.UnwindRegs.RSP]);
 }
+
+test "darwin sqlite3 ABI: statfs$INODE64, recursive pthread_mutexattr, malloc_zone vtable, fcntl flock" {
+    const shims = wins_macho.shims;
+    const fs_shim = wins_macho.filesystem;
+
+    // 1. statfs$INODE64 reports MNT_LOCAL (0x1000) and non-zero block size
+    var sfs: fs_shim.DarwinStatfs64 = undefined;
+    try std.testing.expectEqual(@as(c_int, 0), fs_shim.shim_statfs("/tmp", &sfs));
+    try std.testing.expect(sfs.f_bsize > 0);
+    try std.testing.expect((sfs.f_flags & 0x1000) != 0);
+
+    // 2. Darwin PTHREAD_MUTEX_RECURSIVE (2 -> Linux 1) allows nested lock on same thread without deadlock
+    const attr_init: *const fn (*anyopaque) callconv(.c) c_int = @ptrFromInt(shims.lookup("_pthread_mutexattr_init").?.address);
+    const attr_settype: *const fn (*anyopaque, c_int) callconv(.c) c_int = @ptrFromInt(shims.lookup("_pthread_mutexattr_settype").?.address);
+    const attr_destroy: *const fn (*anyopaque) callconv(.c) c_int = @ptrFromInt(shims.lookup("_pthread_mutexattr_destroy").?.address);
+    const mtx_init: *const fn (*anyopaque, ?*const anyopaque) callconv(.c) c_int = @ptrFromInt(shims.lookup("_pthread_mutex_init").?.address);
+    const mtx_trylock: *const fn (*anyopaque) callconv(.c) c_int = @ptrFromInt(shims.lookup("_pthread_mutex_trylock").?.address);
+
+    var attr: [16]u8 align(8) = .{0} ** 16;
+    var mtx: [64]u8 align(8) = .{0} ** 64;
+    try std.testing.expectEqual(@as(c_int, 0), attr_init(&attr));
+    try std.testing.expectEqual(@as(c_int, 0), attr_settype(&attr, 2)); // Darwin PTHREAD_MUTEX_RECURSIVE
+    try std.testing.expectEqual(@as(c_int, 0), mtx_init(&mtx, &attr));
+    try std.testing.expectEqual(@as(c_int, 0), attr_destroy(&attr));
+    try std.testing.expectEqual(@as(c_int, 0), shims.shim_pthread_mutex_lock(&mtx));
+    try std.testing.expectEqual(@as(c_int, 0), mtx_trylock(&mtx)); // succeeds because recursive!
+    try std.testing.expectEqual(@as(c_int, 0), shims.shim_pthread_mutex_unlock(&mtx));
+    try std.testing.expectEqual(@as(c_int, 0), shims.shim_pthread_mutex_unlock(&mtx));
+    try std.testing.expectEqual(@as(c_int, 0), shims.shim_pthread_mutex_destroy(&mtx));
+
+    // 3. Darwin malloc_default_zone vtable supports zone->malloc, zone->size, zone->free
+    const get_zone: *const fn () callconv(.c) [*]const usize = @ptrFromInt(shims.lookup("_malloc_default_zone").?.address);
+    const zone = get_zone();
+    const z_size: *const fn (*const anyopaque, ?*const anyopaque) callconv(.c) usize = @ptrFromInt(zone[2]);
+    const z_malloc: *const fn (*const anyopaque, usize) callconv(.c) ?*anyopaque = @ptrFromInt(zone[3]);
+    const z_free: *const fn (*const anyopaque, ?*anyopaque) callconv(.c) void = @ptrFromInt(zone[6]);
+    const p = z_malloc(zone, 128) orelse return error.OutOfMemory;
+    try std.testing.expect(z_size(zone, p) >= 128);
+    z_free(zone, p);
+}

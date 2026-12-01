@@ -1,0 +1,16 @@
+CREATE TABLE a(id INTEGER PRIMARY KEY, s TEXT);
+INSERT INTO a(s) VALUES ('hello world'),('the quick brown fox'),('lorem ipsum');
+CREATE VIRTUAL TABLE fts USING fts5(s, content='a', content_rowid='id');
+INSERT INTO fts(rowid, s) SELECT id, s FROM a;
+SELECT rowid, s FROM fts WHERE fts MATCH 'quick';
+PRAGMA mmap_size=268435456;
+PRAGMA locking_mode=EXCLUSIVE;
+BEGIN; INSERT INTO a(s) VALUES('tx'); SAVEPOINT sp; INSERT INTO a(s) VALUES('sp'); ROLLBACK TO sp; COMMIT;
+SELECT count(*) FROM a;
+VACUUM INTO 'vac_adv.db';
+ATTACH 'vac_adv.db' AS v;
+SELECT count(*) FROM v.a;
+DETACH v;
+PRAGMA temp_store=FILE;
+SELECT count(*) FROM a, a AS b WHERE a.id < 3;
+PRAGMA integrity_check;

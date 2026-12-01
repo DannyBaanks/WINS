@@ -2,6 +2,7 @@ const std = @import("std");
 const trace = @import("../runtime/trace.zig");
 const c_stat = @cImport({
     @cInclude("sys/stat.h");
+    @cInclude("sys/vfs.h");
     @cInclude("dirent.h");
     @cInclude("fcntl.h");
     @cInclude("unistd.h");
@@ -153,4 +154,66 @@ pub fn shim_fstatat(dirfd: c_int, path: [*:0]const u8, buf: *DarwinStat64, darwi
 pub fn shim_readlinkat(dirfd: c_int, path: [*:0]const u8, buf: [*]u8, bufsiz: usize) callconv(.c) isize {
     if (trace.active_tracer) |t| t.recordExternalCall("_readlinkat");
     return c_stat.readlinkat(mapDarwinAtFd(dirfd), path, buf, bufsiz);
+}
+
+// Exact Darwin x86_64 64-bit struct statfs (2168 bytes)
+pub const DarwinStatfs64 = extern struct {
+    f_bsize: u32,
+    f_iosize: i32,
+    f_blocks: u64,
+    f_bfree: u64,
+    f_bavail: u64,
+    f_files: u64,
+    f_ffree: u64,
+    f_fsid: [2]i32,
+    f_owner: u32,
+    f_type: u32,
+    f_flags: u32,
+    f_fssubtype: u32,
+    f_fstypename: [16]u8,
+    f_mntonname: [1024]u8,
+    f_mntfromname: [1024]u8,
+    f_flags_ext: u32,
+    f_reserved: [7]u32,
+};
+
+comptime {
+    std.debug.assert(@sizeOf(DarwinStatfs64) == 2168);
+}
+
+fn translateLinuxStatfsToDarwin(lx: *const c_stat.struct_statfs, out: *DarwinStatfs64) void {
+    out.* = std.mem.zeroes(DarwinStatfs64);
+    out.f_bsize = @truncate(@as(u64, @bitCast(@as(i64, lx.f_bsize))));
+    out.f_iosize = @truncate(lx.f_bsize);
+    out.f_blocks = @intCast(lx.f_blocks);
+    out.f_bfree = @intCast(lx.f_bfree);
+    out.f_bavail = @intCast(lx.f_bavail);
+    out.f_files = @intCast(lx.f_files);
+    out.f_ffree = @intCast(lx.f_ffree);
+    out.f_fsid = .{ lx.f_fsid.__val[0], lx.f_fsid.__val[1] };
+    out.f_type = @truncate(@as(u64, @bitCast(@as(i64, lx.f_type))));
+    out.f_flags = 0x00001000; // MNT_LOCAL (critical for SQLite local-fs locking selection)
+    const fs_name: []const u8 = if (lx.f_type == 0x01021994) "tmpfs" else "ext4";
+    @memcpy(out.f_fstypename[0..fs_name.len], fs_name);
+    out.f_mntonname[0] = '/';
+    const dev_name = "/dev/root";
+    @memcpy(out.f_mntfromname[0..dev_name.len], dev_name);
+}
+
+pub fn shim_statfs(path: [*:0]const u8, buf: *DarwinStatfs64) callconv(.c) c_int {
+    if (trace.active_tracer) |t| t.recordExternalCall("_statfs$INODE64");
+    var lx: c_stat.struct_statfs = undefined;
+    const rc = c_stat.statfs(path, &lx);
+    if (rc != 0) return -1;
+    translateLinuxStatfsToDarwin(&lx, buf);
+    return 0;
+}
+
+pub fn shim_fstatfs(fd: c_int, buf: *DarwinStatfs64) callconv(.c) c_int {
+    if (trace.active_tracer) |t| t.recordExternalCall("_fstatfs$INODE64");
+    var lx: c_stat.struct_statfs = undefined;
+    const rc = c_stat.fstatfs(fd, &lx);
+    if (rc != 0) return -1;
+    translateLinuxStatfsToDarwin(&lx, buf);
+    return 0;
 }
