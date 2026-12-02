@@ -976,7 +976,34 @@ fn shim_swbuf(c: c_int, stream: *anyopaque) callconv(.c) c_int {
     return rc;
 }
 
+var watch_ptr: ?[*]u8 = null;
+var watch_len: usize = 0;
+var watch_snapshot: [128]u8 = undefined;
+
+/// Report the first shim call after a watched guest region changes.
+pub fn watchMemory(actual: usize, len: usize) void {
+    if (len == 0 or len > watch_snapshot.len) return;
+    const p: [*]u8 = @ptrFromInt(actual);
+    watch_ptr = p;
+    watch_len = len;
+    @memcpy(watch_snapshot[0..len], p[0..len]);
+}
+
+fn noteWatch(sym: []const u8) void {
+    const p = watch_ptr orelse return;
+    if (std.mem.eql(u8, p[0..watch_len], watch_snapshot[0..watch_len])) return;
+    std.debug.print("[watch] region changed before shim {s}\n", .{sym});
+    const q: [*]const u64 = @ptrCast(@alignCast(p));
+    const n = @min(watch_len / 8, 8);
+    std.debug.print("[watch] qwords", .{});
+    var i: usize = 0;
+    while (i < n) : (i += 1) std.debug.print(" {x}", .{q[i]});
+    std.debug.print("\n", .{});
+    @memcpy(watch_snapshot[0..watch_len], p[0..watch_len]);
+}
+
 fn record(sym: []const u8) void {
+    noteWatch(sym);
     stats.noteShim();
     if (shim_log_enabled) std.debug.print("[shim] {s}\n", .{sym});
     if (trace.active_tracer) |t| {

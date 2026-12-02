@@ -51,6 +51,13 @@ the OnceLock/`Parser` bytes and the frame chain) in one command.
 - `WINS_MACHO_SHIM_LOG=1` logs every shim call (useful for the last-call
   before a fault).
 - `WINS_MACHO_DEP_LOG=1` logs each dylib dependency and its resolved path.
+- `WINS_MACHO_WATCH=<vmaddr>[:len]` snapshots a guest region after mapping and
+  prints `[watch] region changed before shim <name>` with eight qwords the first
+  time a shim call observes a change. This localises a write to the shim call
+  interval that contains it.
+- `llvm-objdump --macho --dyld-info <binary>` decodes chained binds and prints
+  every GOT slot with its symbol name — use it to identify what a stub really
+  resolves to.
 
 ## Current example: ripgrep's flag map (open)
 
@@ -69,7 +76,15 @@ the OnceLock/`Parser` bytes and the frame chain) in one command.
   and faults outside any mapping.
 
 So the bytes that reach the reader are not the bytes the table builder writes.
-The remaining question is where they are rewritten (a stray write into `__common`
-or a layout mismatch between the builder and the probe). Everything upstream was
-ruled out earlier: argv is contiguous and correct, TLS is healthy, and the
-allocator returns valid buffers.
+Everything upstream was ruled out earlier: argv is contiguous and correct, TLS
+is healthy, and the allocator returns valid buffers.
+
+`WINS_MACHO_WATCH` narrows the moment: the 72 bytes at `P+8` change **once**,
+during the 189-`_malloc` storm of `Parser::new`, and never again. So the value
+is what the initializer stores; the builder code and the probe disagree inside
+the same binary. Two follow-ups already checked: the direction flag is clear at
+the crash (0x10206), and `llvm-objdump --macho --dyld-info` shows the
+`_memset` GOT slot bound to Zig's `compiler_rt.memset` (the loader's own weak
+symbol), not glibc's — it is a byte loop with the C ABI, so it is not the
+clobber source. Next: a write-trap on the `__common` page (mprotect + SIGSEGV +
+single-step) to capture the faulting RIP, or watch the builder's stack sret.

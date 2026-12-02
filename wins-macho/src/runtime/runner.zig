@@ -112,6 +112,19 @@ pub fn runTarget(allocator: std.mem.Allocator, io: std.Io, opts: RunOptions) !c_
     const entryoff = if (mapped.parsed.main_entry) |me| me.entryoff else 0;
     tracer.record(.ENTRYPOINT_RESOLVED, "entryoff=0x{x} entry_address=0x{x}", .{ entryoff, entry_addr });
 
+    if (std.c.getenv("WINS_MACHO_WATCH")) |watch| {
+        const spec = std.mem.span(watch);
+        const colon = std.mem.indexOfScalar(u8, spec, ':');
+        const vs = if (colon) |c| spec[0..c] else spec;
+        const ls = if (colon) |c| spec[c + 1 ..] else "0x40";
+        const vmaddr = std.fmt.parseInt(u64, vs, 0) catch 0;
+        const len = std.fmt.parseInt(usize, ls, 0) catch 0x40;
+        if (vmaddr >= mapped.preferred_base_vmaddr) {
+            const actual = mapped.actual_base + @as(usize, @intCast(vmaddr - mapped.preferred_base_vmaddr));
+            shims.watchMemory(actual, len);
+        }
+    }
+
     var dyld = resolver.DyldContext.init(allocator, io, opts.target_path);
     dyld.lib_dirs = opts.lib_dirs;
     defer dyld.deinit();
