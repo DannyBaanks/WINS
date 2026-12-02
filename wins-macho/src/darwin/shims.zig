@@ -9,6 +9,7 @@ const foundation = @import("foundation.zig");
 const swift_shim = @import("swift.zig");
 const dispatch_shim = @import("dispatch.zig");
 const libcxx = @import("libcxx.zig");
+const termios_shim = @import("termios.zig");
 const unwind_shim = @import("unwind.zig");
 const c_pwd = @cImport({
     @cInclude("pwd.h");
@@ -158,6 +159,18 @@ extern "c" fn getpwent() ?*anyopaque;
 extern "c" fn execlp(file: [*:0]const u8, arg: ?[*:0]const u8, ...) c_int;
 extern "c" fn faccessat(dirfd: c_int, path: [*:0]const u8, mode: c_int, flags: c_int) c_int;
 extern "c" fn fpathconf(fd: c_int, name: c_int) c_long;
+extern "c" fn creat(path: [*:0]const u8, mode: c_uint) c_int;
+extern "c" fn poll(fds: ?*anyopaque, nfds: c_ulong, timeout: c_int) c_int;
+extern "c" fn strsignal(sig: c_int) ?[*:0]u8;
+extern "c" fn ttyname(fd: c_int) ?[*:0]u8;
+extern "c" fn uname(buf: *anyopaque) c_int;
+extern "c" fn getpgrp() c_int;
+extern "c" fn tcgetpgrp(fd: c_int) c_int;
+extern "c" fn tcsetpgrp(fd: c_int, pgrp: c_int) c_int;
+extern "c" fn mblen(s: ?[*]const u8, n: usize) c_int;
+extern "c" fn mbtowc(pwc: ?*c_int, s: ?[*]const u8, n: usize) c_int;
+extern "c" fn wctomb(s: ?[*]u8, wc: c_int) c_int;
+extern "c" fn wcstombs(dst: ?[*]u8, src: ?[*:0]const c_int, n: usize) usize;
 extern "c" fn getline(lineptr: *?[*:0]u8, n: *usize, stream: *anyopaque) isize;
 extern "c" fn __cxa_thread_atexit_impl(func: *const fn (?*anyopaque) callconv(.c) void, arg: ?*anyopaque, dso: ?*anyopaque) c_int;
 extern "c" fn getlogin_r(name: [*]u8, len: usize) c_int;
@@ -296,6 +309,20 @@ extern "c" var optind: c_int;
 extern "c" var optarg: ?[*:0]u8;
 extern "c" fn dlopen(filename: ?[*:0]const u8, flags: c_int) ?*anyopaque;
 extern "c" fn dlsym(handle: ?*anyopaque, symbol: [*:0]const u8) ?*anyopaque;
+extern "c" fn select(nfds: c_int, r: ?*anyopaque, w: ?*anyopaque, e: ?*anyopaque, timeout: ?*anyopaque) c_int;
+extern "c" fn strncat(dst: [*:0]u8, src: [*:0]const u8, n: usize) [*:0]u8;
+extern "c" fn tsearch(key: ?*const anyopaque, rootp: *?*anyopaque, compar: *const fn (?*const anyopaque, ?*const anyopaque) callconv(.c) c_int) ?*anyopaque;
+extern "c" fn tfind(key: ?*const anyopaque, rootp: *?*const anyopaque, compar: *const fn (?*const anyopaque, ?*const anyopaque) callconv(.c) c_int) ?*anyopaque;
+extern "c" fn tdelete(key: ?*const anyopaque, rootp: *?*anyopaque, compar: *const fn (?*const anyopaque, ?*const anyopaque) callconv(.c) c_int) ?*anyopaque;
+extern "c" fn twalk(root: ?*const anyopaque, action: *const fn (?*const anyopaque, c_uint, c_int) callconv(.c) void) void;
+extern "c" fn vsscanf(s: [*:0]const u8, fmt: [*:0]const u8, ap: *std.builtin.VaList) c_int;
+extern "c" fn wcsrtombs(dst: ?[*]u8, src: *?[*:0]const c_int, len: usize, ps: ?*anyopaque) usize;
+extern "c" fn madvise(addr: ?*anyopaque, len: usize, advice: c_int) c_int;
+extern "c" fn posix_madvise(addr: ?*anyopaque, len: usize, advice: c_int) c_int;
+extern "c" fn strcasestr(hay: [*:0]const u8, needle: [*:0]const u8) ?[*:0]u8;
+extern "c" fn strncasecmp(a: [*:0]const u8, b: [*:0]const u8, n: usize) c_int;
+extern "c" fn getrlimit(resource: c_int, rlim: *anyopaque) c_int;
+extern "c" fn setrlimit(resource: c_int, rlim: *const anyopaque) c_int;
 extern "c" var environ: [*c][*c]u8;
 
 // libm math functions (identical System V AMD64 ABI on Darwin & Linux)
@@ -1312,6 +1339,92 @@ fn shim_freeaddrinfo(res: ?*LinuxAddrinfo) callconv(.c) void {
     freeaddrinfo(res);
 }
 
+const LinuxUtsname = extern struct {
+    sysname: [65]u8,
+    nodename: [65]u8,
+    release: [65]u8,
+    version: [65]u8,
+    machine: [65]u8,
+    domainname: [65]u8,
+};
+
+fn shim_uname(buf: *anyopaque) callconv(.c) c_int {
+    record("_uname");
+    var lx: LinuxUtsname = undefined;
+    if (uname(&lx) != 0) return -1;
+    const out: [*]u8 = @ptrCast(buf);
+    @memset(out[0..1280], 0); // Darwin: five 256-byte fields, no domainname
+    const fields = [_][65]u8{ lx.sysname, lx.nodename, lx.release, lx.version, lx.machine };
+    for (fields, 0..) |f, i| {
+        var n: usize = 0;
+        while (n < 64 and f[n] != 0) : (n += 1) {}
+        @memcpy(out[i * 256 .. i * 256 + n], f[0..n]);
+    }
+    return 0;
+}
+
+fn shim_tcgetattr(fd: c_int, out: *termios_shim.DarwinTermios) callconv(.c) c_int {
+    record("_tcgetattr");
+    return termios_shim.getAttr(fd, out);
+}
+
+fn shim_tcsetattr(fd: c_int, action: c_int, t: *const termios_shim.DarwinTermios) callconv(.c) c_int {
+    record("_tcsetattr");
+    return termios_shim.setAttr(fd, action, t);
+}
+
+fn shim_cfgetispeed(t: *const termios_shim.DarwinTermios) callconv(.c) u64 {
+    record("_cfgetispeed");
+    return t.c_ispeed;
+}
+
+fn shim_cfgetospeed(t: *const termios_shim.DarwinTermios) callconv(.c) u64 {
+    record("_cfgetospeed");
+    return t.c_ospeed;
+}
+
+fn shim_cfsetispeed(t: *termios_shim.DarwinTermios, speed: u64) callconv(.c) c_int {
+    record("_cfsetispeed");
+    t.c_ispeed = speed;
+    return 0;
+}
+
+fn shim_cfsetospeed(t: *termios_shim.DarwinTermios, speed: u64) callconv(.c) c_int {
+    record("_cfsetospeed");
+    t.c_ospeed = speed;
+    return 0;
+}
+
+fn shim_tcflow(fd: c_int, action: c_int) callconv(.c) c_int {
+    record("_tcflow");
+    return termios_shim.flow(fd, action);
+}
+
+fn shim_tcflush(fd: c_int, queue: c_int) callconv(.c) c_int {
+    record("_tcflush");
+    return termios_shim.flush(fd, queue);
+}
+
+fn shim_tcdrain(fd: c_int) callconv(.c) c_int {
+    record("_tcdrain");
+    return termios_shim.drain(fd);
+}
+
+fn shim_tcsendbreak(fd: c_int, duration: c_int) callconv(.c) c_int {
+    record("_tcsendbreak");
+    return termios_shim.sendBreak(fd, duration);
+}
+
+fn shim_madvise(addr: ?*anyopaque, len: usize, darwin_advice: c_int) callconv(.c) c_int {
+    record("_madvise");
+    // Darwin MADV_FREE is 5; Linux uses 8. MADV_DONTNEED (4) matches.
+    const lx: c_int = switch (darwin_advice) {
+        5 => 8,
+        else => darwin_advice,
+    };
+    return madvise(addr, len, lx);
+}
+
 fn shim_mprotect(addr: *anyopaque, len: usize, prot: c_int) callconv(.c) c_int {
     record("_mprotect");
     return mprotect(addr, len, prot);
@@ -2147,6 +2260,14 @@ fn shim_add_history(line: ?[*:0]const u8) callconv(.c) void {
     record("_add_history");
 }
 
+fn shim_clear_history() callconv(.c) void {
+    record("_clear_history");
+}
+
+fn shim_using_history() callconv(.c) void {
+    record("_using_history");
+}
+
 fn shim_read_history(filename: ?[*:0]const u8) callconv(.c) c_int {
     _ = filename;
     record("_read_history");
@@ -2308,6 +2429,12 @@ pub fn shim_strerror_r(errnum: c_int, buf: [*]u8, buflen: usize) callconv(.c) c_
 // Darwin signal set / sigaction / sigprocmask / sigaltstack / kill translators
 pub fn shim_sigemptyset(set: *u32) callconv(.c) c_int {
     set.* = 0;
+    return 0;
+}
+
+pub fn shim_sigfillset(set: *u32) callconv(.c) c_int {
+    // Darwin sigset_t is a 32-bit word (signals 1..31 addressable).
+    set.* = 0xFFFF_FFFF;
     return 0;
 }
 
@@ -3258,6 +3385,29 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "__Unwind_GetIPInfo", .linux_equiv = "reimplemented:0", .status = .THIN_SHIM, .address = @intFromPtr(&shim_unwind_get_ip_info) },
         .{ .darwin_symbol = "_faccessat", .linux_equiv = "libc:faccessat(AT_* translated)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_faccessat) },
         .{ .darwin_symbol = "_fpathconf", .linux_equiv = "libc:fpathconf", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shim_fpathconf) },
+        .{ .darwin_symbol = "_creat", .linux_equiv = "libc:creat", .status = .NATIVE_MAPPING, .address = @intFromPtr(&creat) },
+        .{ .darwin_symbol = "_poll", .linux_equiv = "libc:poll(pollfd 8B)", .status = .NATIVE_MAPPING, .address = @intFromPtr(&poll) },
+        .{ .darwin_symbol = "_strsignal", .linux_equiv = "libc:strsignal", .status = .NATIVE_MAPPING, .address = @intFromPtr(&strsignal) },
+        .{ .darwin_symbol = "_ttyname", .linux_equiv = "libc:ttyname", .status = .NATIVE_MAPPING, .address = @intFromPtr(&ttyname) },
+        .{ .darwin_symbol = "_uname", .linux_equiv = "libc:uname(DarwinUtsname 5x256)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_uname) },
+        .{ .darwin_symbol = "_getpgrp", .linux_equiv = "libc:getpgrp", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getpgrp) },
+        .{ .darwin_symbol = "_tcgetpgrp", .linux_equiv = "libc:tcgetpgrp", .status = .NATIVE_MAPPING, .address = @intFromPtr(&tcgetpgrp) },
+        .{ .darwin_symbol = "_tcsetpgrp", .linux_equiv = "libc:tcsetpgrp", .status = .NATIVE_MAPPING, .address = @intFromPtr(&tcsetpgrp) },
+        .{ .darwin_symbol = "_mblen", .linux_equiv = "libc:mblen", .status = .NATIVE_MAPPING, .address = @intFromPtr(&mblen) },
+        .{ .darwin_symbol = "_mbtowc", .linux_equiv = "libc:mbtowc", .status = .NATIVE_MAPPING, .address = @intFromPtr(&mbtowc) },
+        .{ .darwin_symbol = "_wctomb", .linux_equiv = "libc:wctomb", .status = .NATIVE_MAPPING, .address = @intFromPtr(&wctomb) },
+        .{ .darwin_symbol = "_mbstowcs", .linux_equiv = "libc:mbstowcs", .status = .NATIVE_MAPPING, .address = @intFromPtr(&mbstowcs) },
+        .{ .darwin_symbol = "_wcstombs", .linux_equiv = "libc:wcstombs", .status = .NATIVE_MAPPING, .address = @intFromPtr(&wcstombs) },
+        .{ .darwin_symbol = "_btowc", .linux_equiv = "libc:btowc", .status = .NATIVE_MAPPING, .address = @intFromPtr(&btowc) },
+        .{ .darwin_symbol = "_select$DARWIN_EXTSN", .linux_equiv = "libc:select(fd_set 128B)", .status = .NATIVE_MAPPING, .address = @intFromPtr(&select) },
+        .{ .darwin_symbol = "_strncat", .linux_equiv = "libc:strncat", .status = .NATIVE_MAPPING, .address = @intFromPtr(&strncat) },
+        .{ .darwin_symbol = "_tsearch", .linux_equiv = "libc:tsearch", .status = .NATIVE_MAPPING, .address = @intFromPtr(&tsearch) },
+        .{ .darwin_symbol = "_tfind", .linux_equiv = "libc:tfind", .status = .NATIVE_MAPPING, .address = @intFromPtr(&tfind) },
+        .{ .darwin_symbol = "_tdelete", .linux_equiv = "libc:tdelete", .status = .NATIVE_MAPPING, .address = @intFromPtr(&tdelete) },
+        .{ .darwin_symbol = "_twalk", .linux_equiv = "libc:twalk", .status = .NATIVE_MAPPING, .address = @intFromPtr(&twalk) },
+        .{ .darwin_symbol = "_vsscanf", .linux_equiv = "libc:vsscanf", .status = .NATIVE_MAPPING, .address = @intFromPtr(&vsscanf) },
+        .{ .darwin_symbol = "_wcsrtombs", .linux_equiv = "libc:wcsrtombs(mbstate 8B < Darwin 128B)", .status = .THIN_SHIM, .address = @intFromPtr(&wcsrtombs) },
+        .{ .darwin_symbol = "_wctob", .linux_equiv = "libc:wctob", .status = .NATIVE_MAPPING, .address = @intFromPtr(&wctob) },
         .{ .darwin_symbol = "__tlv_atexit", .linux_equiv = "libc:__cxa_thread_atexit_impl", .status = .THIN_SHIM, .address = @intFromPtr(&shim_tlv_atexit) },
         .{ .darwin_symbol = "_getline", .linux_equiv = "libc:getline(DarwinFile)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_getline) },
         .{ .darwin_symbol = "_getlogin_r", .linux_equiv = "libc:getlogin_r", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shim_getlogin_r) },
@@ -3266,6 +3416,22 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_getpwuid_r", .linux_equiv = "libc:getpwuid_r(DarwinPasswd)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_getpwuid_r) },
         .{ .darwin_symbol = "_mkstemps", .linux_equiv = "libc:mkstemps", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shim_mkstemps) },
         .{ .darwin_symbol = "_mprotect", .linux_equiv = "libc:mprotect", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shim_mprotect) },
+        .{ .darwin_symbol = "_madvise", .linux_equiv = "libc:madvise(MADV_FREE mapped)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_madvise) },
+        .{ .darwin_symbol = "_posix_madvise", .linux_equiv = "libc:posix_madvise", .status = .NATIVE_MAPPING, .address = @intFromPtr(&posix_madvise) },
+        .{ .darwin_symbol = "_strcasestr", .linux_equiv = "libc:strcasestr", .status = .NATIVE_MAPPING, .address = @intFromPtr(&strcasestr) },
+        .{ .darwin_symbol = "_strncasecmp", .linux_equiv = "libc:strncasecmp", .status = .NATIVE_MAPPING, .address = @intFromPtr(&strncasecmp) },
+        .{ .darwin_symbol = "_getrlimit", .linux_equiv = "libc:getrlimit(rlimit 2x64)", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getrlimit) },
+        .{ .darwin_symbol = "_setrlimit", .linux_equiv = "libc:setrlimit(rlimit 2x64)", .status = .NATIVE_MAPPING, .address = @intFromPtr(&setrlimit) },
+        .{ .darwin_symbol = "_tcgetattr", .linux_equiv = "libc:tcgetattr(DarwinTermios)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_tcgetattr) },
+        .{ .darwin_symbol = "_tcsetattr", .linux_equiv = "libc:tcsetattr(DarwinTermios)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_tcsetattr) },
+        .{ .darwin_symbol = "_cfgetispeed", .linux_equiv = "reimplemented:baud", .status = .THIN_SHIM, .address = @intFromPtr(&shim_cfgetispeed) },
+        .{ .darwin_symbol = "_cfgetospeed", .linux_equiv = "reimplemented:baud", .status = .THIN_SHIM, .address = @intFromPtr(&shim_cfgetospeed) },
+        .{ .darwin_symbol = "_cfsetispeed", .linux_equiv = "reimplemented:baud", .status = .THIN_SHIM, .address = @intFromPtr(&shim_cfsetispeed) },
+        .{ .darwin_symbol = "_cfsetospeed", .linux_equiv = "reimplemented:baud", .status = .THIN_SHIM, .address = @intFromPtr(&shim_cfsetospeed) },
+        .{ .darwin_symbol = "_tcflow", .linux_equiv = "libc:tcflow(action-1)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_tcflow) },
+        .{ .darwin_symbol = "_tcflush", .linux_equiv = "libc:tcflush(queue-1)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_tcflush) },
+        .{ .darwin_symbol = "_tcdrain", .linux_equiv = "libc:tcdrain", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shim_tcdrain) },
+        .{ .darwin_symbol = "_tcsendbreak", .linux_equiv = "libc:tcsendbreak", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shim_tcsendbreak) },
         .{ .darwin_symbol = "_putenv", .linux_equiv = "libc:putenv", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shim_putenv) },
         .{ .darwin_symbol = "_atol", .linux_equiv = "libc:atol", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shim_atol) },
         .{ .darwin_symbol = "_getaddrinfo", .linux_equiv = "libc:getaddrinfo(EAI/AI mapped)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_getaddrinfo) },
@@ -3298,10 +3464,15 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "___swbuf", .linux_equiv = "libc:fputc(DarwinFile)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_swbuf) },
         .{ .darwin_symbol = "_getprogname", .linux_equiv = "runtime:basename(target_path)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_getprogname) },
         .{ .darwin_symbol = "_setjmp", .linux_equiv = "reimplemented:darwin_setjmp_x86_64", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_setjmp) },
+        .{ .darwin_symbol = "__setjmp", .linux_equiv = "reimplemented:darwin_setjmp_x86_64", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_setjmp) },
         .{ .darwin_symbol = "_longjmp", .linux_equiv = "reimplemented:darwin_longjmp_x86_64", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_longjmp) },
+        .{ .darwin_symbol = "__longjmp", .linux_equiv = "reimplemented:darwin_longjmp_x86_64", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_longjmp) },
+        .{ .darwin_symbol = "_sigsetjmp", .linux_equiv = "reimplemented:darwin_setjmp_x86_64 (mask ignored)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_setjmp) },
+        .{ .darwin_symbol = "_siglongjmp", .linux_equiv = "reimplemented:darwin_longjmp_x86_64 (mask ignored)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_longjmp) },
         .{ .darwin_symbol = "_qsort_r", .linux_equiv = "libc:qsort_r(bsd_to_gnu)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_qsort_r) },
         .{ .darwin_symbol = "_strerror_r", .linux_equiv = "reimplemented:xsi_strerror_r", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_strerror_r) },
         .{ .darwin_symbol = "_sigemptyset", .linux_equiv = "reimplemented:darwin_sigset32", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_sigemptyset) },
+        .{ .darwin_symbol = "_sigfillset", .linux_equiv = "reimplemented:darwin_sigset32", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_sigfillset) },
         .{ .darwin_symbol = "_sigaddset", .linux_equiv = "reimplemented:darwin_sigset32", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_sigaddset) },
         .{ .darwin_symbol = "_sigismember", .linux_equiv = "reimplemented:darwin_sigset32", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_sigismember) },
         .{ .darwin_symbol = "_sigaction", .linux_equiv = "linux:sigaction(mapped)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_sigaction) },
@@ -3580,6 +3751,8 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_popen", .linux_equiv = "libc:popen(DarwinFile)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_popen) },
         .{ .darwin_symbol = "_readline", .linux_equiv = "reimplemented:readline", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_readline) },
         .{ .darwin_symbol = "_add_history", .linux_equiv = "reimplemented:readline_history", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_add_history) },
+        .{ .darwin_symbol = "_clear_history", .linux_equiv = "reimplemented:readline_history(noop)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_clear_history) },
+        .{ .darwin_symbol = "_using_history", .linux_equiv = "reimplemented:readline_history(noop)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_using_history) },
         .{ .darwin_symbol = "_read_history", .linux_equiv = "reimplemented:readline_history", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_read_history) },
         .{ .darwin_symbol = "_write_history", .linux_equiv = "reimplemented:readline_history", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_write_history) },
         .{ .darwin_symbol = "_stifle_history", .linux_equiv = "reimplemented:readline_history", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_stifle_history) },

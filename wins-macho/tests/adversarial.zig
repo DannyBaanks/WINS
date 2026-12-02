@@ -669,3 +669,34 @@ test "getaddrinfo: Darwin EAI/AI constants map to Linux and back" {
     try std.testing.expectEqual(@as(c_int, 0x2 | 0x400), shims.linuxAiFlagsFromDarwin(0x2 | 0x1000));
     try std.testing.expectEqual(@as(c_int, 0x1 | 0x20), shims.linuxAiFlagsFromDarwin(0x1 | 0x20));
 }
+
+test "termios: Darwin<->Linux translation (72 B vs 60 B, flags, c_cc, speeds)" {
+    const t = wins_macho.termios;
+    var dt: t.DarwinTermios = std.mem.zeroes(t.DarwinTermios);
+    dt.c_iflag = 0x100 | 0x200; // ICRNL | IXON
+    dt.c_oflag = 0x1 | 0x2; // OPOST | ONLCR
+    dt.c_cflag = 0x300 | 0x800 | 0x1000; // CS8 | CREAD | PARENB
+    dt.c_lflag = 0x8 | 0x100 | 0x80; // ECHO | ICANON | ISIG
+    dt.c_cc[8] = 3; // VINTR -> Linux 0
+    dt.c_cc[16] = 1; // VMIN -> Linux 6
+    dt.c_ispeed = 9600;
+    dt.c_ospeed = 115200;
+
+    const lt = t.toLinux(&dt);
+    try std.testing.expectEqual(@as(u32, 0x100 | 0x200), lt.c_iflag);
+    try std.testing.expectEqual(@as(u32, 0x1 | 0x4), lt.c_oflag); // ONLCR moved
+    try std.testing.expect((lt.c_cflag & 0x30) == 0x30); // CS8
+    try std.testing.expect((lt.c_cflag & 0x80) != 0); // CREAD
+    try std.testing.expect((lt.c_lflag & 0x2) != 0); // ICANON
+    try std.testing.expect((lt.c_lflag & 0x1) != 0); // ISIG
+    try std.testing.expectEqual(@as(u8, 3), lt.c_cc[0]);
+    try std.testing.expectEqual(@as(u8, 1), lt.c_cc[6]);
+
+    const back = t.toDarwin(&lt);
+    try std.testing.expect((back.c_oflag & 0x2) != 0); // ONLCR back to Darwin bit
+    try std.testing.expect((back.c_lflag & 0x100) != 0); // ICANON
+    try std.testing.expectEqual(@as(u8, 3), back.c_cc[8]);
+    try std.testing.expectEqual(@as(u8, 1), back.c_cc[16]);
+    try std.testing.expectEqual(@as(u64, 9600), back.c_ispeed);
+    try std.testing.expectEqual(@as(u64, 115200), back.c_ospeed);
+}

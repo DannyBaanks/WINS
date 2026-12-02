@@ -91,13 +91,24 @@ if [ -x "$GZ" ] && command -v gzip >/dev/null; then
     fi
 fi
 
-# 6. tree: directory listing and --version both exit 0.
+# 6. less: termios + setjmp path, reads a file without a tty.
+LESS="$CORPUS/less/661/bin/less"
+if [ -x "$LESS" ]; then
+    printf 'alpha\nbeta\n' > "$TMP/l.txt"
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$LESS" "$TMP/l.txt")"
+    [ "$out" = "alpha
+beta" ] && ok "less reads a file" || bad "less output: $out"
+else
+    bad "less missing from corpus"
+fi
+
+# 7. tree: directory listing and --version both exit 0.
 ./zig-out/bin/wins_macho --quiet --no-evidence "$TREE" -L 1 "$CORPUS/tree" >/dev/null 2>&1 &&
     ok "tree -L 1" || bad "tree -L 1"
 ./zig-out/bin/wins_macho --quiet --no-evidence "$TREE" --version >/dev/null 2>&1 &&
     ok "tree --version" || bad "tree --version"
 
-# 7. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
+# 8. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
 if [ -n "$ORACLE" ]; then
     line="$(./zig-out/bin/wins_macho_diff --loader ./zig-out/bin/wins_macho --macho "$SQLITE3" \
         --oracle "$ORACLE" --mode sql --iterations 100 --seed 20261201 :memory: 2>&1 | tail -1)"

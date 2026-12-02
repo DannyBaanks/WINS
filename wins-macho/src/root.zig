@@ -9,6 +9,7 @@ pub const rpath = @import("dyld/rpath.zig");
 pub const resolver = @import("dyld/resolver.zig");
 pub const shims = @import("darwin/shims.zig");
 pub const filesystem = @import("darwin/filesystem.zig");
+pub const termios = @import("darwin/termios.zig");
 pub const objc = @import("darwin/objc.zig");
 pub const foundation = @import("darwin/foundation.zig");
 pub const swift = @import("darwin/swift.zig");
