@@ -655,3 +655,17 @@ test "stats: trap numbers classified (BSD / Mach / other) and shim calls counted
     try std.testing.expectEqual(@as(u32, 1), stats.mach_counts[26]);
     try std.testing.expectEqual(@as(u32, 0), stats.bsd_counts[26]);
 }
+
+test "getaddrinfo: Darwin EAI/AI constants map to Linux and back" {
+    const shims = wins_macho.shims;
+    // Linux glibc negative codes -> Darwin positive EAI_* values
+    try std.testing.expectEqual(@as(c_int, 0), shims.darwinEaiFromLinux(0));
+    try std.testing.expectEqual(@as(c_int, 8), shims.darwinEaiFromLinux(-2)); // NONAME
+    try std.testing.expectEqual(@as(c_int, 2), shims.darwinEaiFromLinux(-3)); // AGAIN
+    try std.testing.expectEqual(@as(c_int, 5), shims.darwinEaiFromLinux(-6)); // FAMILY
+    try std.testing.expectEqual(@as(c_int, 11), shims.darwinEaiFromLinux(-11)); // SYSTEM
+    // Darwin AI_NUMERICSERV 0x1000 -> Linux 0x400, other flags preserved
+    try std.testing.expectEqual(@as(c_int, 0x400), shims.linuxAiFlagsFromDarwin(0x1000));
+    try std.testing.expectEqual(@as(c_int, 0x2 | 0x400), shims.linuxAiFlagsFromDarwin(0x2 | 0x1000));
+    try std.testing.expectEqual(@as(c_int, 0x1 | 0x20), shims.linuxAiFlagsFromDarwin(0x1 | 0x20));
+}

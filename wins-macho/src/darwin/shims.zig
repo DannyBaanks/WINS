@@ -168,6 +168,8 @@ extern "c" fn mkstemps(template: [*:0]u8, suffixlen: c_int) c_int;
 extern "c" fn mprotect(addr: *anyopaque, len: usize, prot: c_int) c_int;
 extern "c" fn putenv(string: [*:0]u8) c_int;
 extern "c" fn atol(nptr: [*:0]const u8) c_long;
+extern "c" fn getaddrinfo(node: ?[*:0]const u8, service: ?[*:0]const u8, hints: ?*const LinuxAddrinfo, res: *?*LinuxAddrinfo) c_int;
+extern "c" fn freeaddrinfo(res: ?*LinuxAddrinfo) void;
 extern "c" fn rewinddir(dirp: *anyopaque) void;
 extern "c" fn posix_spawn_file_actions_init(actions: *anyopaque) c_int;
 extern "c" fn posix_spawn_file_actions_destroy(actions: *anyopaque) c_int;
@@ -1254,6 +1256,60 @@ fn shim_getpwuid_r(uid: u32, pwd: *anyopaque, buf: [*]u8, buflen: usize, result:
     }
     fillDarwinPasswd(lx, result);
     return 0;
+}
+
+const LinuxAddrinfo = extern struct {
+    ai_flags: c_int,
+    ai_family: c_int,
+    ai_socktype: c_int,
+    ai_protocol: c_int,
+    ai_addrlen: u32,
+    ai_addr: ?*anyopaque,
+    ai_canonname: ?[*:0]u8,
+    ai_next: ?*LinuxAddrinfo,
+};
+
+// Darwin EAI_* are small positive numbers; Linux glibc uses negative values.
+pub fn darwinEaiFromLinux(rc: c_int) c_int {
+    if (rc == 0) return 0;
+    return switch (rc) {
+        -1 => 3, // EAI_BADFLAGS
+        -2 => 8, // EAI_NONAME
+        -3 => 2, // EAI_AGAIN
+        -4 => 4, // EAI_FAIL
+        -5 => 7, // EAI_NODATA
+        -6 => 5, // EAI_FAMILY
+        -7 => 10, // EAI_SOCKTYPE
+        -8 => 9, // EAI_SERVICE
+        -10 => 6, // EAI_MEMORY
+        -11 => 11, // EAI_SYSTEM
+        -12 => 14, // EAI_OVERFLOW
+        else => 4,
+    };
+}
+
+// Darwin AI_NUMERICSERV is 0x1000; Linux uses 0x400. Other common flags match.
+pub fn linuxAiFlagsFromDarwin(flags: c_int) c_int {
+    var out = flags & ~@as(c_int, 0x1000);
+    if ((flags & 0x1000) != 0) out |= 0x400;
+    return out;
+}
+
+fn shim_getaddrinfo(node: ?[*:0]const u8, service: ?[*:0]const u8, hints: ?*const LinuxAddrinfo, res: *?*LinuxAddrinfo) callconv(.c) c_int {
+    record("_getaddrinfo");
+    var lx_hints: LinuxAddrinfo = undefined;
+    var lx_ptr: ?*const LinuxAddrinfo = null;
+    if (hints) |h| {
+        lx_hints = h.*;
+        lx_hints.ai_flags = linuxAiFlagsFromDarwin(h.ai_flags);
+        lx_ptr = &lx_hints;
+    }
+    return darwinEaiFromLinux(getaddrinfo(node, service, lx_ptr, res));
+}
+
+fn shim_freeaddrinfo(res: ?*LinuxAddrinfo) callconv(.c) void {
+    record("_freeaddrinfo");
+    freeaddrinfo(res);
 }
 
 fn shim_mprotect(addr: *anyopaque, len: usize, prot: c_int) callconv(.c) c_int {
@@ -3212,6 +3268,8 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_mprotect", .linux_equiv = "libc:mprotect", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shim_mprotect) },
         .{ .darwin_symbol = "_putenv", .linux_equiv = "libc:putenv", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shim_putenv) },
         .{ .darwin_symbol = "_atol", .linux_equiv = "libc:atol", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shim_atol) },
+        .{ .darwin_symbol = "_getaddrinfo", .linux_equiv = "libc:getaddrinfo(EAI/AI mapped)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_getaddrinfo) },
+        .{ .darwin_symbol = "_freeaddrinfo", .linux_equiv = "libc:freeaddrinfo", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shim_freeaddrinfo) },
         .{ .darwin_symbol = "_rewinddir$INODE64", .linux_equiv = "libc:rewinddir", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shim_rewinddir) },
         .{ .darwin_symbol = "_posix_spawn_file_actions_init", .linux_equiv = "libc:posix_spawn_file_actions_init", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shim_psa_init) },
         .{ .darwin_symbol = "_posix_spawn_file_actions_destroy", .linux_equiv = "libc:posix_spawn_file_actions_destroy", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shim_psa_destroy) },
