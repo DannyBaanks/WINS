@@ -3844,6 +3844,13 @@ const DarwinSigaction = extern struct {
 
 fn shim_sigaction(darwin_sig: c_int, act: ?*const DarwinSigaction, oact: ?*DarwinSigaction) callconv(.c) c_int {
     record("_sigaction");
+    // Diagnostic: keep the loader's crash report instead of the guest's handler
+    // (guest handlers expect Darwin siginfo/ucontext layouts we do not translate).
+    if (std.c.getenv("WINS_MACHO_KEEP_CRASH_HANDLER") != null and
+        (darwin_sig == 11 or darwin_sig == 4 or darwin_sig == 10 or darwin_sig == 6))
+    {
+        return 0;
+    }
     if (shim_log_enabled) {
         if (act) |a| {
             std.debug.print("[sigaction] sig={d} handler=0x{x} flags=0x{x} mask=0x{x}\n", .{ darwin_sig, a.handler, a.sa_flags, a.sa_mask });
@@ -3855,6 +3862,9 @@ fn shim_sigaction(darwin_sig: c_int, act: ?*const DarwinSigaction, oact: ?*Darwi
     if (lx_sig <= 0 or lx_sig > 64) {
         __errno_location().* = 22;
         return -1;
+    }
+    if (shim_log_enabled and darwin_sig == 16 and act != null) {
+        std.debug.print("[sigaction] URG darwin_flags=0x{x}\n", .{act.?.sa_flags});
     }
     var lx_act: std.os.linux.Sigaction = undefined;
     var lx_oact: std.os.linux.Sigaction = undefined;
@@ -3950,6 +3960,9 @@ fn shim_sigaltstack(ss: ?*const DarwinStackT, oss: ?*DarwinStackT) callconv(.c) 
         break :blk &lx_ss;
     } else null;
     const rc = sigaltstack(lx_ss_ptr, if (oss != null) &lx_oss else null);
+    if (shim_log_enabled) {
+        std.debug.print("[sigaltstack] ss_sp=0x{x} size=0x{x} flags={d} rc={d}\n", .{ if (ss) |s2| @intFromPtr(s2.ss_sp) else 0, if (ss) |s2| s2.ss_size else 0, if (ss) |s2| s2.ss_flags else 0, rc });
+    }
     if (rc != 0) return -1;
     if (oss) |o| {
         o.* = .{

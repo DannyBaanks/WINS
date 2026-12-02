@@ -416,6 +416,36 @@ pub const DyldContext = struct {
             if (img.parsed.chained_fixups) |cf| {
                 try self.applyChainedFixups(img_idx, img, cf);
             }
+
+            // Diagnostic: look for 8-byte values that still look like preferred
+            // base vmaddrs inside writable segments (missed rebases).
+            if (std.c.getenv("WINS_MACHO_REBASE_SCAN") != null) {
+                const pref = img.preferred_base_vmaddr;
+                var printed: usize = 0;
+                for (img.parsed.segments) |seg| {
+                    if (std.mem.eql(u8, seg.name, "__TEXT") or std.mem.eql(u8, seg.name, "__LINKEDIT") or seg.cmd.vmsize == 0) continue;
+                    const start = img.vmToActual(seg.cmd.vmaddr);
+                    const len: usize = @intCast(seg.cmd.vmsize);
+                    const lo = @intFromPtr(img.base_ptr);
+                    const hi = lo + img.total_vm_size;
+                    var off: usize = 0;
+                    while (off + 8 <= len and printed < 8) : (off += 8) {
+                        const addr = start + off;
+                        if (addr < lo or addr + 8 > hi) continue;
+                        const slot: *const u64 = @ptrFromInt(addr);
+                        const v = slot.*;
+                        if (v >= pref and v < pref + 0x4000_0000) {
+                            std.debug.print("[rebase-scan] {s} +0x{x} = 0x{x}\n", .{ seg.name, off, v });
+                            printed += 1;
+                            if (std.c.getenv("WINS_MACHO_FIXUP_SWEEP") != null) {
+                                const fixed: i64 = @as(i64, @bitCast(v)) + img.slide;
+                                const slot_mut: *u64 = @ptrFromInt(addr);
+                                slot_mut.* = @bitCast(fixed);
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Initialize Mach-O TLS (__thread_vars) while __DATA is writable, then
@@ -486,57 +516,80 @@ pub const DyldContext = struct {
             if (si.pointer_format != types.DYLD_CHAINED_PTR_64 and si.pointer_format != types.DYLD_CHAINED_PTR_64_OFFSET) {
                 return error.UnsupportedFixupFormat;
             }
-            for (si.page_starts, 0..) |page_start, page_idx| {
-                if (page_start == fixups.DYLD_CHAINED_PTR_START_NONE) continue;
-                var cursor_addr: usize = img.actual_base + @as(usize, @intCast(si.segment_offset)) +
-                    page_idx * @as(usize, si.page_size) + @as(usize, page_start);
-
-                while (true) {
-                    const slot: *u64 = @ptrFromInt(cursor_addr);
-                    const raw = slot.*;
-                    const is_bind = ((raw >> 63) & 1) != 0;
-                    const next_stride: usize = @intCast((raw >> 51) & 0xFFF);
-
-                    if (is_bind) {
-                        const ord: usize = @intCast(raw & 0xFFFFFF);
-                        // The inline addend is a SIGNED 8-bit field; zero-extending
-                        // it turns -1 into 255 and shifts vtable/data pointers.
-                        const raw_add: u8 = @truncate((raw >> 24) & 0xFF);
-                        const inline_addend: i64 = @as(i8, @bitCast(raw_add));
-                        if (ord >= imports.len) return error.OutOfBounds;
-                        const imp = imports[ord];
-                        const res = try self.resolveSymbol(
-                            img_idx,
-                            img,
-                            imp.dylib_ordinal,
-                            imp.symbol,
-                            imp.weak_import,
-                        );
-                        const final_val: usize = if (res.addr == 0) 0 else @intCast(@as(i64, @intCast(res.addr)) + imp.addend + inline_addend);
-                        slot.* = @intCast(final_val);
-                        try self.resolved_symbols.append(self.allocator, .{
-                            .symbol = imp.symbol,
-                            .requested_by = img.path,
-                            .provider = res.provider,
-                            .status = res.status,
-                            .linux_equiv = res.linux_equiv,
-                            .address = final_val,
-                            .site_addr = cursor_addr,
-                        });
-                    } else {
-                        const target: u64 = raw & 0xFFFFFFFFF;
-                        const high8: u64 = ((raw >> 36) & 0xFF) << 56;
-                        if (si.pointer_format == types.DYLD_CHAINED_PTR_64_OFFSET) {
-                            slot.* = (@as(u64, img.actual_base) + target) | high8;
-                        } else {
-                            slot.* = @as(u64, @bitCast(@as(i64, @bitCast(target)) + img.slide)) | high8;
-                        }
+            for (si.page_starts, 0..) |page_start_raw, page_idx| {
+                if (page_start_raw == fixups.DYLD_CHAINED_PTR_START_NONE) continue;
+                const page_base: usize = img.actual_base + @as(usize, @intCast(si.segment_offset)) +
+                    page_idx * @as(usize, si.page_size);
+                if ((page_start_raw & 0x8000) != 0) {
+                    // Multi-start page: low bits index the chain_starts table;
+                    // each entry starts an independent chain in this page.
+                    var idx: usize = page_start_raw & 0x7FFF;
+                    while (idx < si.chain_starts.len) : (idx += 1) {
+                        const start = si.chain_starts[idx];
+                        if (start == fixups.DYLD_CHAINED_PTR_START_NONE) break;
+                        try self.walkChainedChain(img_idx, img, si, page_base, start, imports);
                     }
-
-                    if (next_stride == 0) break;
-                    cursor_addr += next_stride * 4;
+                } else {
+                    try self.walkChainedChain(img_idx, img, si, page_base, page_start_raw, imports);
                 }
             }
+        }
+    }
+
+    fn walkChainedChain(
+        self: *DyldContext,
+        img_idx: usize,
+        img: *const image.MappedImage,
+        si: fixups.ChainedSegmentInfo,
+        page_base: usize,
+        start: u16,
+        imports: []const fixups.ChainedImport,
+    ) !void {
+        var cursor_addr: usize = page_base + @as(usize, start);
+        while (true) {
+            const slot: *u64 = @ptrFromInt(cursor_addr);
+            const raw = slot.*;
+            const is_bind = ((raw >> 63) & 1) != 0;
+            const next_stride: usize = @intCast((raw >> 51) & 0xFFF);
+
+            if (is_bind) {
+                const ord: usize = @intCast(raw & 0xFFFFFF);
+                // The inline addend is a SIGNED 8-bit field; zero-extending it
+                // turns -1 into 255 and shifts vtable/data pointers.
+                const raw_add: u8 = @truncate((raw >> 24) & 0xFF);
+                const inline_addend: i64 = @as(i8, @bitCast(raw_add));
+                if (ord >= imports.len) return error.OutOfBounds;
+                const imp = imports[ord];
+                const res = try self.resolveSymbol(
+                    img_idx,
+                    img,
+                    imp.dylib_ordinal,
+                    imp.symbol,
+                    imp.weak_import,
+                );
+                const final_val: usize = if (res.addr == 0) 0 else @intCast(@as(i64, @intCast(res.addr)) + imp.addend + inline_addend);
+                slot.* = @intCast(final_val);
+                try self.resolved_symbols.append(self.allocator, .{
+                    .symbol = imp.symbol,
+                    .requested_by = img.path,
+                    .provider = res.provider,
+                    .status = res.status,
+                    .linux_equiv = res.linux_equiv,
+                    .address = final_val,
+                    .site_addr = cursor_addr,
+                });
+            } else {
+                const target: u64 = raw & 0xFFFFFFFFF;
+                const high8: u64 = ((raw >> 36) & 0xFF) << 56;
+                if (si.pointer_format == types.DYLD_CHAINED_PTR_64_OFFSET) {
+                    slot.* = (@as(u64, img.actual_base) + target) | high8;
+                } else {
+                    slot.* = @as(u64, @bitCast(@as(i64, @bitCast(target)) + img.slide)) | high8;
+                }
+            }
+
+            if (next_stride == 0) break;
+            cursor_addr += next_stride * 4;
         }
     }
 

@@ -264,6 +264,9 @@ pub const ChainedSegmentInfo = struct {
     pointer_format: u16,
     segment_offset: u64,
     page_starts: []const u16,
+    /// Multi-start pages (page_start & 0x8000) index into this array; the chain
+    /// of start offsets ends with 0xFFFF.
+    chain_starts: []const u16,
 };
 
 pub fn parseChainedSegments(allocator: std.mem.Allocator, fixups_blob: []const u8) FixupError![]ChainedSegmentInfo {
@@ -300,11 +303,22 @@ pub fn parseChainedSegments(allocator: std.mem.Allocator, fixups_blob: []const u
             page_starts[pi] = std.mem.readInt(u16, fixups_blob[starts_off + pi * 2 ..][0..2], .little);
         }
 
+        // The multi-start table follows the page_starts array inside this
+        // segment's blob.
+        const overflow_off = starts_off + @as(usize, page_count) * 2;
+        var overflow_len: usize = 0;
+        while (overflow_off + overflow_len + 2 <= fixups_blob.len) : (overflow_len += 2) {
+            const v = std.mem.readInt(u16, fixups_blob[overflow_off + overflow_len ..][0..2], .little);
+            if (v == 0xFFFF) break;
+        }
+        const chain_starts = @as([*]const u16, @ptrCast(@alignCast(fixups_blob.ptr + overflow_off)))[0 .. (overflow_len / 2) + 1];
+
         try list.append(allocator, .{
             .page_size = page_size,
             .pointer_format = pointer_format,
             .segment_offset = segment_offset,
             .page_starts = page_starts,
+            .chain_starts = chain_starts,
         });
     }
 

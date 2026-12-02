@@ -154,29 +154,48 @@ pub fn runTarget(allocator: std.mem.Allocator, io: std.Io, opts: RunOptions) !c_
     signals.installSignalHandlers();
     const seccomp_ok = signals.installDarwinSyscallTrap();
 
-    // Build C-compatible argv/envp/apple arrays
+    // argv, envp and the apple vector must be CONTIGUOUS in memory: Go's
+    // sysargs walks past argv's NULL into envp and then into the apple strings
+    // (the first one being "executable_path=..."). Separate arrays made it read
+    // heap garbage as strings.
     const total_argc = 1 + opts.target_args.len;
-    var c_argv = try allocator.alloc([*c]const u8, total_argc + 1);
-    defer allocator.free(c_argv);
     const c_prog = try allocator.dupeZ(u8, opts.target_path);
     defer allocator.free(c_prog);
-    c_argv[0] = c_prog.ptr;
     var owned_c_args = try allocator.alloc([:0]u8, opts.target_args.len);
     defer {
         for (owned_c_args) |a| allocator.free(a);
         allocator.free(owned_c_args);
     }
-    for (opts.target_args, 0..) |arg, i| {
-        owned_c_args[i] = try allocator.dupeZ(u8, arg);
-        c_argv[1 + i] = owned_c_args[i].ptr;
-    }
-    c_argv[total_argc] = null;
+    for (opts.target_args, 0..) |arg, i| owned_c_args[i] = try allocator.dupeZ(u8, arg);
 
-    var apple_arr = [_][*c]const u8{ c_prog.ptr, null };
     const env_struct = struct {
         extern "c" var environ: [*c]const [*c]const u8;
     };
     const c_envp: [*c]const [*c]const u8 = env_struct.environ;
+    var env_count: usize = 0;
+    while (c_envp[env_count] != null) : (env_count += 1) {}
+
+    const block_len = total_argc + 1 + env_count + 1 + 2; // argv..NULL env..NULL apple,NULL
+    const block = try allocator.alloc([*c]const u8, block_len);
+    defer allocator.free(block);
+    block[0] = c_prog.ptr;
+    for (owned_c_args, 0..) |a, i| block[1 + i] = a.ptr;
+    block[total_argc] = null;
+    var k: usize = total_argc + 1;
+    var e: usize = 0;
+    while (e < env_count) : (e += 1) {
+        block[k] = c_envp[e];
+        k += 1;
+    }
+    block[k] = null;
+    k += 1;
+    const apple_index = k;
+    block[k] = c_prog.ptr;
+    k += 1;
+    block[k] = null;
+
+    const c_argv: [*c]const [*c]const u8 = @ptrCast(block.ptr);
+    const apple_arr: [*c]const [*c]const u8 = @ptrCast(block.ptr + apple_index);
 
     const ctx = entry.EntryContext{
         .image_base = dyld.images.items[0].actual_base,
@@ -184,9 +203,9 @@ pub fn runTarget(allocator: std.mem.Allocator, io: std.Io, opts: RunOptions) !c_
         .entryoff = entryoff,
         .entry_address = entry_addr,
         .argc = @intCast(total_argc),
-        .argv = c_argv.ptr,
+        .argv = c_argv,
         .envp = c_envp,
-        .apple = &apple_arr,
+        .apple = apple_arr,
     };
 
     signals.active_image_base = ctx.image_base;
@@ -206,33 +225,11 @@ pub fn runTarget(allocator: std.mem.Allocator, io: std.Io, opts: RunOptions) !c_
     if (mapped.parsed.main_entry == null and mapped.parsed.unixthread_entry != null) {
         // LC_UNIXTHREAD: the entry reads argc from the stack, not from registers.
         var stack_buf: [512 * 1024]u8 align(16) = undefined;
-        var env_count: usize = 0;
-        while (c_envp[env_count] != null) : (env_count += 1) {}
-        const total = 1 + total_argc + 1 + env_count + 1 + 2;
-        var slot_index: usize = stack_buf.len / @sizeOf(usize) - total;
+        var slot_index: usize = stack_buf.len / @sizeOf(usize) - block_len;
         if ((slot_index * @sizeOf(usize)) % 16 != 0) slot_index -= 1;
         const slots: [*]usize = @ptrCast(@alignCast(&stack_buf));
-        var k: usize = 0;
-        slots[k] = @intCast(total_argc);
-        k += 1;
-        var a: usize = 0;
-        while (a < total_argc) : (a += 1) {
-            slots[k] = @intFromPtr(c_argv[a]);
-            k += 1;
-        }
-        slots[k] = 0;
-        k += 1;
-        var e: usize = 0;
-        while (e < env_count) : (e += 1) {
-            slots[k] = @intFromPtr(c_envp[e]);
-            k += 1;
-        }
-        slots[k] = 0;
-        k += 1;
-        slots[k] = @intFromPtr(apple_arr[0]);
-        k += 1;
-        slots[k] = 0;
-        k += 1;
+        slots[0] = @intCast(total_argc);
+        for (block, 0..) |ptr, i| slots[1 + i] = @intFromPtr(ptr);
         entry.enterUnixThread(entry_addr, @intFromPtr(&slots[0]));
     }
     rt_allocator = allocator;
@@ -240,7 +237,7 @@ pub fn runTarget(allocator: std.mem.Allocator, io: std.Io, opts: RunOptions) !c_
     rt_lib_dirs = opts.lib_dirs;
     shims.rt_dlopen_hook = &rtDlopen;
     shims.rt_dlsym_hook = &rtDlsym;
-    shims.setNsArgs(@intCast(total_argc), @ptrCast(c_argv.ptr));
+    shims.setNsArgs(@intCast(total_argc), @ptrCast(c_argv));
     shims.setMainImage(allocator, ctx.image_base, ctx.slide, opts.target_path);
     dyld.runInitializers(ctx.argc, ctx.argv, ctx.envp, ctx.apple);
     const rc = entry.transferControl(ctx);
