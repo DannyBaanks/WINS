@@ -235,6 +235,7 @@ pub fn runTarget(allocator: std.mem.Allocator, io: std.Io, opts: RunOptions) !c_
     rt_allocator = allocator;
     rt_io = io;
     rt_lib_dirs = opts.lib_dirs;
+    shims.setLoaderLibDirs(opts.lib_dirs);
     shims.rt_dlopen_hook = &rtDlopen;
     shims.rt_dlsym_hook = &rtDlsym;
     // If the target lives in a Homebrew-style <root>/<formula>/<version>/bin/

@@ -1,23 +1,18 @@
 # git 2.45.0 under WINS-MachO (raw)
-# date: 2026-12-02T14:50:23-06:00
+# date: 2026-12-02T15:03:35-06:00
 # git sha256: 9c55eb2c586cfcb2677f5427fdb23ab338dc53dff37a9342b16ab248140d42a7
 
 ## --version
 git version 2.45.0
 
-## functional (fresh repo under /tmp)
-warning: templates not found in /usr/local/opt/git/share/git-core/templates
-78dc971 one
-count: 0
-size: 0
-in-pack: 3
-packs: 1
-size-pack: 1
-prune-packable: 0
-garbage: 0
-size-garbage: 0
-[note] fsck exits 0 silently on a clean repo
+## fresh repo: init/add/commit/fsck/log
+09c32ed one
+init hooks installed: 14
 
-## getdelim bug fixed here
-# _getdelim was mapped straight to glibc with the DarwinFile wrapper as FILE*;
-# fsck crashed in __GI___getdelim (iogetdelim.c:47). It now unwraps the wrapper.
+## clone / repack / verify-pack
+09c32ed1d0a0ab1cf24bf7d46890904ba70c7706 commit 118 96 12
+ce013625030ba8dba906f756967f9e9ca394464a blob   6 15 108
+
+## subprocess path
+# git execs <exec-path>/git (a Mach-O) for subcommands; execve/execv/execvp
+# re-enter this loader via /proc/self/exe with --lib-dir, so hooks/templates work.

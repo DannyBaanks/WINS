@@ -2436,8 +2436,61 @@ fn rewriteBrewAlloc(arg: [*:0]const u8) ?[*:0]const u8 {
     return @ptrCast(buf.ptr);
 }
 
+var loader_lib_dir_z: [8][*:0]const u8 = undefined;
+var loader_lib_dir_n: usize = 0;
+
+pub fn setLoaderLibDirs(dirs: []const []const u8) void {
+    loader_lib_dir_n = 0;
+    for (dirs) |d| {
+        if (loader_lib_dir_n >= loader_lib_dir_z.len) break;
+        loader_lib_dir_z[loader_lib_dir_n] = std.heap.c_allocator.dupeZ(u8, d) catch continue;
+        loader_lib_dir_n += 1;
+    }
+}
+
+fn isGuestMachO(path: [*:0]const u8) bool {
+    const fd = open(path, 0, @as(c_uint, 0));
+    if (fd < 0) return false;
+    defer _ = close(fd);
+    var magic: [4]u8 = undefined;
+    const n = read(fd, &magic, 4);
+    if (n != 4) return false;
+    const m = std.mem.readInt(u32, &magic, .little);
+    return m == 0xfeedfacf or m == 0xfeedface or m == 0xcefaedfe or m == 0xcffaedfe;
+}
+
+/// A guest `execve` of a Mach-O cannot be handed to the kernel: re-enter this
+/// loader as a child process instead (the guest process is replaced).
+fn reexecGuestMachO(path: [*:0]const u8, argv: [*:null]const ?[*:0]const u8) c_int {
+    if (!isGuestMachO(path)) return -1;
+    var args: [192]?[*:0]const u8 = undefined;
+    var n: usize = 0;
+    args[n] = "/proc/self/exe";
+    n += 1;
+    args[n] = "--quiet";
+    n += 1;
+    args[n] = "--no-evidence";
+    n += 1;
+    for (loader_lib_dir_z[0..loader_lib_dir_n]) |d| {
+        args[n] = "--lib-dir";
+        args[n + 1] = d;
+        n += 2;
+    }
+    args[n] = path;
+    n += 1;
+    var i: usize = 1;
+    while (argv[i]) |a| : (i += 1) {
+        if (n + 1 >= args.len) break;
+        args[n] = a;
+        n += 1;
+    }
+    args[n] = null;
+    return execv("/proc/self/exe", @ptrCast(&args));
+}
+
 fn execWithBrewPaths(path: [*:0]const u8, argv: [*:null]const ?[*:0]const u8, envp: ?[*:null]const ?[*:0]const u8) c_int {
     const lx_path = rewriteBrewPath(path);
+    if (reexecGuestMachO(lx_path, argv) != -1) return -1; // exec never returns on success
     var new_argv: [128]?[*:0]const u8 = undefined;
     var i: usize = 0;
     var count: usize = 0;
@@ -2455,6 +2508,17 @@ fn execWithBrewPaths(path: [*:0]const u8, argv: [*:null]const ?[*:0]const u8, en
 fn shim_execve(path: [*:0]const u8, argv: [*:null]const ?[*:0]const u8, envp: [*:null]const ?[*:0]const u8) callconv(.c) c_int {
     record("_execve");
     return execWithBrewPaths(path, argv, envp);
+}
+
+fn shim_execvp(file: [*:0]const u8, argv: [*:null]const ?[*:0]const u8) callconv(.c) c_int {
+    record("_execvp");
+    const p = std.mem.span(file);
+    if (std.mem.indexOfScalar(u8, p, '/') != null) {
+        const lx = rewriteBrewPath(file);
+        if (reexecGuestMachO(lx, argv) != -1) return -1;
+        return execv(lx, @ptrCast(argv));
+    }
+    return execvp(file, @ptrCast(argv));
 }
 
 fn shim_execv(path: [*:0]const u8, argv: [*:null]const ?[*:0]const u8) callconv(.c) c_int {
@@ -4595,6 +4659,26 @@ fn rewriteBrewInline(text: *const [1024]u8) ?[*:0]const u8 {
     return @ptrCast(&brew_path_buf);
 }
 
+fn shim_stat_brew(path: [*:0]const u8, buf: *anyopaque) callconv(.c) c_int {
+    record("_stat");
+    return fs_shim.shim_stat(rewriteBrewPath(path), @ptrCast(@alignCast(buf)));
+}
+
+fn shim_lstat_brew(path: [*:0]const u8, buf: *anyopaque) callconv(.c) c_int {
+    record("_lstat");
+    return fs_shim.shim_lstat(rewriteBrewPath(path), @ptrCast(@alignCast(buf)));
+}
+
+fn shim_opendir_brew(path: [*:0]const u8) callconv(.c) ?*anyopaque {
+    record("_opendir");
+    return fs_shim.shim_opendir(rewriteBrewPath(path));
+}
+
+fn shim_access_brew(path: [*:0]const u8, mode: c_int) callconv(.c) c_int {
+    record("_access");
+    return access(rewriteBrewPath(path), mode);
+}
+
 fn shim_open(path: [*:0]const u8, darwin_oflag: c_int, ...) callconv(.c) c_int {
     record("_open");
     const lx_path = rewriteBrewPath(path);
@@ -4750,10 +4834,10 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_pthread_mutex_destroy", .linux_equiv = "libpthread:pthread_mutex_destroy", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_mutex_destroy) },
         .{ .darwin_symbol = "_mach_absolute_time", .linux_equiv = "libc:clock_gettime(CLOCK_MONOTONIC)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_mach_absolute_time) },
         .{ .darwin_symbol = "_mach_timebase_info", .linux_equiv = "reimplemented:1/1_ns", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_mach_timebase_info) },
-        .{ .darwin_symbol = "_stat", .linux_equiv = "linux:stat->DarwinStat64", .status = .REIMPLEMENTED, .address = @intFromPtr(&fs_shim.shim_stat) },
-        .{ .darwin_symbol = "_stat$INODE64", .linux_equiv = "linux:stat->DarwinStat64", .status = .REIMPLEMENTED, .address = @intFromPtr(&fs_shim.shim_stat) },
-        .{ .darwin_symbol = "_lstat", .linux_equiv = "linux:lstat->DarwinStat64", .status = .REIMPLEMENTED, .address = @intFromPtr(&fs_shim.shim_lstat) },
-        .{ .darwin_symbol = "_lstat$INODE64", .linux_equiv = "linux:lstat->DarwinStat64", .status = .REIMPLEMENTED, .address = @intFromPtr(&fs_shim.shim_lstat) },
+        .{ .darwin_symbol = "_stat", .linux_equiv = "linux:stat->DarwinStat64(brew paths)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_stat_brew) },
+        .{ .darwin_symbol = "_stat$INODE64", .linux_equiv = "linux:stat->DarwinStat64(brew paths)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_stat_brew) },
+        .{ .darwin_symbol = "_lstat", .linux_equiv = "linux:lstat->DarwinStat64(brew paths)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_lstat_brew) },
+        .{ .darwin_symbol = "_lstat$INODE64", .linux_equiv = "linux:lstat->DarwinStat64(brew paths)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_lstat_brew) },
         .{ .darwin_symbol = "_fstat", .linux_equiv = "linux:fstat->DarwinStat64", .status = .REIMPLEMENTED, .address = @intFromPtr(&fs_shim.shim_fstat) },
         .{ .darwin_symbol = "_fstat$INODE64", .linux_equiv = "linux:fstat->DarwinStat64", .status = .REIMPLEMENTED, .address = @intFromPtr(&fs_shim.shim_fstat) },
         .{ .darwin_symbol = "_open", .linux_equiv = "libc:open(mapped_O_flags)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_open) },
@@ -5185,7 +5269,7 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_ftell", .linux_equiv = "libc:ftell(DarwinFile)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_ftell) },
         .{ .darwin_symbol = "_fgets", .linux_equiv = "libc:fgets(DarwinFile)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_fgets) },
         .{ .darwin_symbol = "_isatty", .linux_equiv = "libc:isatty", .status = .NATIVE_MAPPING, .address = @intFromPtr(&isatty) },
-        .{ .darwin_symbol = "_access", .linux_equiv = "libc:access", .status = .NATIVE_MAPPING, .address = @intFromPtr(&access) },
+        .{ .darwin_symbol = "_access", .linux_equiv = "libc:access(brew paths)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_access_brew) },
         .{ .darwin_symbol = "_getcwd", .linux_equiv = "libc:getcwd", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getcwd) },
         .{ .darwin_symbol = "_chdir", .linux_equiv = "libc:chdir", .status = .NATIVE_MAPPING, .address = @intFromPtr(&chdir) },
         .{ .darwin_symbol = "_unlink", .linux_equiv = "libc:unlink", .status = .NATIVE_MAPPING, .address = @intFromPtr(&unlink) },
@@ -5606,7 +5690,7 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_waitpid", .linux_equiv = "libc:waitpid", .status = .NATIVE_MAPPING, .address = @intFromPtr(&waitpid) },
         .{ .darwin_symbol = "_execl", .linux_equiv = "libc:execl", .status = .NATIVE_MAPPING, .address = @intFromPtr(&execl) },
         .{ .darwin_symbol = "_execv", .linux_equiv = "libc:execv(brew paths)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_execv) },
-        .{ .darwin_symbol = "_execvp", .linux_equiv = "libc:execvp", .status = .NATIVE_MAPPING, .address = @intFromPtr(&execvp) },
+        .{ .darwin_symbol = "_execvp", .linux_equiv = "libc:execvp(guest Mach-O re-exec)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_execvp) },
         .{ .darwin_symbol = "_openat", .linux_equiv = "libc:openat(mapped)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_openat) },
         .{ .darwin_symbol = "_fstatat$INODE64", .linux_equiv = "linux:fstatat->DarwinStat64", .status = .REIMPLEMENTED, .address = @intFromPtr(&fs_shim.shim_fstatat) },
         .{ .darwin_symbol = "_fdopendir$INODE64", .linux_equiv = "libc:fdopendir", .status = .THIN_SHIM, .address = @intFromPtr(&fs_shim.shim_fdopendir) },
@@ -5665,7 +5749,7 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_acl_free", .linux_equiv = "stub:acl_free_nop", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_acl_free) },
         .{ .darwin_symbol = "___tolower", .linux_equiv = "reimplemented:tolower", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_tolower) },
         .{ .darwin_symbol = "____chkstk_darwin", .linux_equiv = "reimplemented:chkstk_nop", .status = .THIN_SHIM, .address = @intFromPtr(&shim_chkstk_darwin) },
-        .{ .darwin_symbol = "_opendir$INODE64", .linux_equiv = "libc:opendir", .status = .THIN_SHIM, .address = @intFromPtr(&fs_shim.shim_opendir) },
+        .{ .darwin_symbol = "_opendir$INODE64", .linux_equiv = "libc:opendir(brew paths)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_opendir_brew) },
         .{ .darwin_symbol = "_readdir$INODE64", .linux_equiv = "libc:readdir->DarwinDirent64", .status = .REIMPLEMENTED, .address = @intFromPtr(&fs_shim.shim_readdir) },
         .{ .darwin_symbol = "_readdir_r$INODE64", .linux_equiv = "libc:readdir_r(DarwinDirent64)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_readdir_r) },
         .{ .darwin_symbol = "_closedir", .linux_equiv = "libc:closedir", .status = .THIN_SHIM, .address = @intFromPtr(&fs_shim.shim_closedir) },
