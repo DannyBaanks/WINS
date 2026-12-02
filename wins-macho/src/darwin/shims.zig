@@ -3019,7 +3019,8 @@ pub fn registerTlvImage(init_data: ?[*]const u8, init_size: usize, total_size: u
     _ = pthread_mutex_lock(&tlv_mutex);
     defer _ = pthread_mutex_unlock(&tlv_mutex);
     var key: u32 = 0;
-    _ = pthread_key_create(&key, &free);
+    const krc = pthread_key_create(&key, &free);
+    if (shim_log_enabled) std.debug.print("[tlv] key_create rc={d} key={d}\n", .{ krc, key });
     const idx = tlv_templates.items.len;
     tlv_templates.append(std.heap.c_allocator, .{
         .pthread_key = key,
@@ -3031,6 +3032,9 @@ pub fn registerTlvImage(init_data: ?[*]const u8, init_size: usize, total_size: u
 }
 
 pub fn shim_tlv_get_addr(desc: *TlvDescriptor) callconv(.c) ?*anyopaque {
+    if (shim_log_enabled) {
+        std.debug.print("[tlv] get key={d} off=0x{x} desc=0x{x}\n", .{ desc.key, desc.offset, @intFromPtr(desc) });
+    }
     if (desc.key > 0) {
         _ = pthread_mutex_lock(&tlv_mutex);
         const tpl_opt: ?TlvImageTemplate = if (desc.key - 1 < tlv_templates.items.len)
@@ -3048,7 +3052,8 @@ pub fn shim_tlv_get_addr(desc: *TlvDescriptor) callconv(.c) ?*anyopaque {
             if (tpl.init_data) |src| {
                 if (tpl.init_size > 0) _ = memcpy(buf, src, tpl.init_size);
             }
-            _ = pthread_setspecific(tpl.pthread_key, buf);
+            const src_rc = pthread_setspecific(tpl.pthread_key, buf);
+            if (shim_log_enabled) std.debug.print("[tlv] setspecific key={d} rc={d}\n", .{ tpl.pthread_key, src_rc });
             if (shim_log_enabled) {
                 const q: [*]const usize = @ptrCast(@alignCast(buf));
                 std.debug.print("[tlv] key={d} off=0x{x} buf=0x{x} w0=0x{x} w1=0x{x} w2=0x{x} w3=0x{x}\n", .{ desc.key, desc.offset, @intFromPtr(buf), q[0], q[1], q[2], q[3] });
