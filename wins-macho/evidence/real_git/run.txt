@@ -1,0 +1,23 @@
+# git 2.45.0 under WINS-MachO (raw)
+# date: 2026-12-02T14:50:23-06:00
+# git sha256: 9c55eb2c586cfcb2677f5427fdb23ab338dc53dff37a9342b16ab248140d42a7
+
+## --version
+git version 2.45.0
+
+## functional (fresh repo under /tmp)
+warning: templates not found in /usr/local/opt/git/share/git-core/templates
+78dc971 one
+count: 0
+size: 0
+in-pack: 3
+packs: 1
+size-pack: 1
+prune-packable: 0
+garbage: 0
+size-garbage: 0
+[note] fsck exits 0 silently on a clean repo
+
+## getdelim bug fixed here
+# _getdelim was mapped straight to glibc with the DarwinFile wrapper as FILE*;
+# fsck crashed in __GI___getdelim (iogetdelim.c:47). It now unwraps the wrapper.

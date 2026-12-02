@@ -361,7 +361,34 @@ for NG in nghttp nghttpd nghttpx h2load; do
     esac
 done
 
-# 19. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
+# 19. git 2.45.0: version and a real init/add/commit/log cycle.
+GITB="$CORPUS/git/2.45.0/bin/git"
+if [ -x "$GITB" ]; then
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$GITB" --version)"
+    case "$out" in
+        "git version "*) ok "git --version: $out" ;;
+        *)               bad "git --version: $out" ;;
+    esac
+    GR="$TMP/gitrepo"
+    mkdir -p "$GR"
+    if ( cd "$GR" &&
+         "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$GITB" init -q . &&
+         printf 'hello\n' > a.txt &&
+         "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$GITB" add a.txt &&
+         "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$GITB" -c user.name=t -c user.email=t@e commit -q -m one &&
+         "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$GITB" fsck --no-progress &&
+         "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$GITB" log --oneline ) > "$TMP/git.log" 2>/dev/null; then
+        if grep -q " one$" "$TMP/git.log"; then
+            ok "git init/add/commit/fsck/log (zlib+sha1+index+refs)"
+        else
+            bad "git log did not show the commit: $(cat "$TMP/git.log")"
+        fi
+    else
+        bad "git init/add/commit cycle failed"
+    fi
+fi
+
+# 20. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
 if [ -n "$ORACLE" ]; then
     line="$(./zig-out/bin/wins_macho_diff --loader ./zig-out/bin/wins_macho --macho "$SQLITE3" \
         --oracle "$ORACLE" --mode sql --iterations 100 --seed 20261201 :memory: 2>&1 | tail -1)"

@@ -426,6 +426,18 @@ extern "c" fn openlog(ident: ?[*:0]const u8, option: c_int, facility: c_int) voi
 extern "c" fn closelog() void;
 extern "c" fn setlogmask(mask: c_int) c_int;
 extern "c" fn vsyslog(priority: c_int, fmt: [*:0]const u8, ap: std.builtin.VaList) void;
+extern "c" fn alarm(seconds: c_uint) c_uint;
+extern "c" fn getpagesize() c_int;
+extern "c" fn getpgid(pid: c_int) c_int;
+extern "c" fn getgrnam(name: [*:0]const u8) ?*anyopaque;
+extern "c" fn getppid() c_int;
+extern "c" fn link(oldpath: [*:0]const u8, newpath: [*:0]const u8) c_int;
+extern "c" fn strtoumax(nptr: [*:0]const u8, endptr: ?*[*:0]u8, base: c_int) u64;
+extern "c" fn pthread_exit(retval: ?*anyopaque) noreturn;
+extern "c" fn pthread_key_delete(key: c_uint) c_int;
+extern "c" fn pthread_setcancelstate(state: c_int, oldstate: ?*c_int) c_int;
+extern "c" fn statvfs(path: [*:0]const u8, buf: *anyopaque) c_int;
+extern "c" fn vfscanf(stream: ?*anyopaque, fmt: [*:0]const u8, ap: std.builtin.VaList) c_int;
 extern "c" fn _Exit(status: c_int) noreturn;
 extern "c" fn pthread_equal(t1: usize, t2: usize) c_int;
 extern "c" fn pthread_rwlock_init(lock: *anyopaque, attr: ?*const anyopaque) c_int;
@@ -2940,6 +2952,11 @@ fn shim_getlogin_r(name: [*]u8, len: usize) callconv(.c) c_int {
     return getlogin_r(name, len);
 }
 
+fn shim_getdelim(lineptr: *?[*:0]u8, n: *usize, delim: c_int, stream: *anyopaque) callconv(.c) isize {
+    record("_getdelim");
+    return getdelim(lineptr, n, delim, unwrapFile(stream));
+}
+
 fn shim_getline(lineptr: *?[*:0]u8, n: *usize, stream: *anyopaque) callconv(.c) isize {
     record("_getline");
     return getline(lineptr, n, unwrapFile(stream));
@@ -4348,6 +4365,7 @@ const native_lib_mappings = [_]NativeLibMapping{
     .{ .macho_base = "libbz2.1.0.dylib", .linux_so = "libbz2.so.1.0" },
     .{ .macho_base = "libxml2.2.dylib", .linux_so = "libxml2.so.2" },
     .{ .macho_base = "libncurses.5.4.dylib", .linux_so = "libncurses.so.6" },
+    .{ .macho_base = "libexpat.1.dylib", .linux_so = "libexpat.so.1" },
     // OpenSSL 3 is cross-platform at the symbol level; both sides use 3.x.
     .{ .macho_base = "libssl.3.dylib", .linux_so = "libssl.so.3" },
     .{ .macho_base = "libcrypto.3.dylib", .linux_so = "libcrypto.so.3" },
@@ -4362,7 +4380,7 @@ const native_lib_mappings = [_]NativeLibMapping{
     .{ .macho_base = "libgssapi_krb5.2.dylib", .linux_so = "libgssapi_krb5.so.2" },
 };
 
-var native_lib_handles: [native_lib_mappings.len]?*anyopaque = .{ null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null };
+var native_lib_handles: [native_lib_mappings.len]?*anyopaque = .{ null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null };
 
 pub fn nativeLinuxLibraryForDylib(dylib_path: []const u8) ?[*:0]const u8 {
     const base = std.fs.path.basename(dylib_path);
@@ -4851,6 +4869,24 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_os_unfair_lock_unlock", .linux_equiv = "reimplemented:glibc mutex shadow", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_os_unfair_lock_unlock) },
         .{ .darwin_symbol = "_os_unfair_lock_trylock", .linux_equiv = "reimplemented:glibc mutex shadow", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_os_unfair_lock_trylock) },
         .{ .darwin_symbol = "_pthread_equal", .linux_equiv = "libc:pthread_equal", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_equal) },
+        .{ .darwin_symbol = "_alarm", .linux_equiv = "libc:alarm", .status = .NATIVE_MAPPING, .address = @intFromPtr(&alarm) },
+        .{ .darwin_symbol = "_getpagesize", .linux_equiv = "libc:getpagesize", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getpagesize) },
+        .{ .darwin_symbol = "_getpgid", .linux_equiv = "libc:getpgid", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getpgid) },
+        .{ .darwin_symbol = "_getppid", .linux_equiv = "libc:getppid", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getppid) },
+        .{ .darwin_symbol = "_getgrnam", .linux_equiv = "libc:getgrnam", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getgrnam) },
+        .{ .darwin_symbol = "_link", .linux_equiv = "libc:link", .status = .NATIVE_MAPPING, .address = @intFromPtr(&link) },
+        .{ .darwin_symbol = "_strtoumax", .linux_equiv = "libc:strtoumax", .status = .NATIVE_MAPPING, .address = @intFromPtr(&strtoumax) },
+        .{ .darwin_symbol = "_pthread_exit", .linux_equiv = "libc:pthread_exit", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_exit) },
+        .{ .darwin_symbol = "_pthread_key_delete", .linux_equiv = "libc:pthread_key_delete", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_key_delete) },
+        .{ .darwin_symbol = "_pthread_setcancelstate", .linux_equiv = "libc:pthread_setcancelstate", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_setcancelstate) },
+        .{ .darwin_symbol = "_statvfs", .linux_equiv = "libc:statvfs", .status = .NATIVE_MAPPING, .address = @intFromPtr(&statvfs) },
+        .{ .darwin_symbol = "_fscanf", .linux_equiv = "libc:vfscanf", .status = .THIN_SHIM, .address = @intFromPtr(&shim_fscanf) },
+        .{ .darwin_symbol = "_FSEventStreamCreate", .linux_equiv = "stub:null", .status = .THIN_SHIM, .address = @intFromPtr(&shim_fsevent_create) },
+        .{ .darwin_symbol = "_FSEventStreamInvalidate", .linux_equiv = "stub:noop", .status = .THIN_SHIM, .address = @intFromPtr(&shim_fsevent_noop_ptr) },
+        .{ .darwin_symbol = "_FSEventStreamRelease", .linux_equiv = "stub:noop", .status = .THIN_SHIM, .address = @intFromPtr(&shim_fsevent_noop_ptr) },
+        .{ .darwin_symbol = "_FSEventStreamSetDispatchQueue", .linux_equiv = "stub:noop", .status = .THIN_SHIM, .address = @intFromPtr(&shim_fsevent_set_queue) },
+        .{ .darwin_symbol = "_FSEventStreamStart", .linux_equiv = "stub:0", .status = .THIN_SHIM, .address = @intFromPtr(&shim_fsevent_start) },
+        .{ .darwin_symbol = "_FSEventStreamStop", .linux_equiv = "stub:noop", .status = .THIN_SHIM, .address = @intFromPtr(&shim_fsevent_stop) },
         .{ .darwin_symbol = "_getservbyname", .linux_equiv = "libc:getservbyname", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getservbyname) },
         .{ .darwin_symbol = "_getservbyport", .linux_equiv = "libc:getservbyport", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getservbyport) },
         .{ .darwin_symbol = "_getprotobyname", .linux_equiv = "libc:getprotobyname", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getprotobyname) },
@@ -5374,7 +5410,7 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_strnlen", .linux_equiv = "libc:strnlen", .status = .NATIVE_MAPPING, .address = @intFromPtr(&strnlen) },
         .{ .darwin_symbol = "_strsep", .linux_equiv = "libc:strsep", .status = .NATIVE_MAPPING, .address = @intFromPtr(&strsep) },
         .{ .darwin_symbol = "_strtok_r", .linux_equiv = "libc:strtok_r", .status = .NATIVE_MAPPING, .address = @intFromPtr(&strtok_r) },
-        .{ .darwin_symbol = "_getdelim", .linux_equiv = "libc:getdelim(DarwinFile)", .status = .THIN_SHIM, .address = @intFromPtr(&getdelim) },
+        .{ .darwin_symbol = "_getdelim", .linux_equiv = "libc:getdelim(DarwinFile)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_getdelim) },
         .{ .darwin_symbol = "_fmemopen", .linux_equiv = "libc:fmemopen", .status = .NATIVE_MAPPING, .address = @intFromPtr(&fmemopen) },
         .{ .darwin_symbol = "_open_memstream", .linux_equiv = "libc:open_memstream", .status = .NATIVE_MAPPING, .address = @intFromPtr(&open_memstream) },
         .{ .darwin_symbol = "_stpcpy", .linux_equiv = "libc:stpcpy", .status = .NATIVE_MAPPING, .address = @intFromPtr(&stpcpy) },
@@ -5907,3 +5943,22 @@ fn shim_syslog(priority: c_int, fmt: [*:0]const u8, ...) callconv(.c) void {
     defer @cVaEnd(&ap);
     vsyslog(priority, fmt, ap);
 }
+
+// ---- git 2.45.0 breadth: libc calls + CoreServices FSEvents stubs ----
+fn shim_fscanf(stream: *anyopaque, fmt: [*:0]const u8, ...) callconv(.c) c_int {
+    record("_fscanf");
+    var ap = @cVaStart();
+    defer @cVaEnd(&ap);
+    return vfscanf(unwrapFile(stream), fmt, ap);
+}
+
+fn shim_fsevent_create(_: ?*anyopaque, _: f64, _: u64, _: u64, _: ?*anyopaque, _: ?*anyopaque, _: ?*anyopaque) callconv(.c) ?*anyopaque {
+    record("_FSEventStreamCreate");
+    return null; // no FSEvents on Linux; callers must handle a null stream
+}
+fn shim_fsevent_noop_ptr(_: ?*anyopaque) callconv(.c) void {
+    record("_FSEventStream");
+}
+fn shim_fsevent_set_queue(_: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {}
+fn shim_fsevent_start(_: ?*anyopaque) callconv(.c) u8 { return 0; }
+fn shim_fsevent_stop(_: ?*anyopaque) callconv(.c) void {}
