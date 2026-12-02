@@ -1,9 +1,9 @@
 # WINS-MachO differential run (raw)
-# date: 2026-12-01T12:06:30-06:00
-# loader sha256: e384fbea3d19d047d452c23253b10fed223622e671bff0268f24e0b030bd0b50
+# date: 2026-12-01T18:12:30-06:00
+# loader sha256: becdbd05c3e32469a35590d248e46c1e24449e7dde70980fd77e69f022929a6f
 # target: sqlite3 3.46.0 (Homebrew, macOS Sonoma x86_64) sha256 4fe9e9b3b69e4b5dad1a70777a21f426d64c3db00b96e5d678ddc656949b29cf
 # oracle: linux sqlite3 3.53.2 2026-06-03 sha256 9d271356099632166909595b5c8f7414db1d64c82209223638b155e3ea1fff8f
 # cmd: wins_macho_diff --mode sql --iterations 100 --seed 20261201 :memory:
 
-MATCHED iterations=100 seed=0x1352951 mode=sql stdout_bytes=34620 elapsed_ms=5424
+MATCHED iterations=100 seed=0x1352951 mode=sql stdout_bytes=34620 elapsed_ms=1779
 # exit=0

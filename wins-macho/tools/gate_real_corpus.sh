@@ -12,7 +12,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
-CORPUS="${1:-/tmp/wins-macho-corpus}"
+CORPUS="$(realpath "${1:-zig-out/real-corpus}" 2>/dev/null || echo "${1:-zig-out/real-corpus}")"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -42,8 +42,10 @@ for script in docs/workload.sql docs/advanced.sql; do
     [ -f "$ROOT/$script" ] || continue
     rm -rf "$TMP/loader" "$TMP/oracle"
     mkdir -p "$TMP/loader" "$TMP/oracle"
+    rm -f /tmp/wins-macho-adv-vac.db
     if [ -n "$ORACLE" ]; then
         ( cd "$TMP/loader" && "$LOADER" --quiet --no-evidence "$SQLITE3" db.sqlite < "$ROOT/$script" > out.txt 2>/dev/null )
+        rm -f /tmp/wins-macho-adv-vac.db
         ( cd "$TMP/oracle" && "$ORACLE" db.sqlite < "$ROOT/$script" > out.txt 2>&1 )
         if cmp -s "$TMP/loader/out.txt" "$TMP/oracle/out.txt"; then
             ok "$(basename "$script"): loader == oracle ($(wc -l < "$TMP/loader/out.txt") lines)"
@@ -58,13 +60,20 @@ for script in docs/workload.sql docs/advanced.sql; do
     fi
 done
 
-# 3. tree: directory listing and --version both exit 0.
+# 3. Kernel boundary: a libc-driven CLI must not hit an unsupported Darwin syscall.
+stats_line="$(cd "$TMP/loader" && "$LOADER" --stats --no-evidence "$SQLITE3" --version 2>&1 | grep 'shim_calls=' | tail -1 || true)"
+case "$stats_line" in
+    *unsupported=0*) ok "stats: $stats_line" ;;
+    *)                bad "stats: $stats_line" ;;
+esac
+
+# 4. tree: directory listing and --version both exit 0.
 ./zig-out/bin/wins_macho --quiet --no-evidence "$TREE" -L 1 "$CORPUS/tree" >/dev/null 2>&1 &&
     ok "tree -L 1" || bad "tree -L 1"
 ./zig-out/bin/wins_macho --quiet --no-evidence "$TREE" --version >/dev/null 2>&1 &&
     ok "tree --version" || bad "tree --version"
 
-# 4. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
+# 5. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
 if [ -n "$ORACLE" ]; then
     line="$(./zig-out/bin/wins_macho_diff --loader ./zig-out/bin/wins_macho --macho "$SQLITE3" \
         --oracle "$ORACLE" --mode sql --iterations 100 --seed 20261201 :memory: 2>&1 | tail -1)"

@@ -16,6 +16,7 @@ pub const dispatch = @import("darwin/dispatch.zig");
 pub const libcxx = @import("darwin/libcxx.zig");
 pub const unwind = @import("darwin/unwind.zig");
 pub const trace = @import("runtime/trace.zig");
+pub const stats = @import("runtime/stats.zig");
 pub const signals = @import("runtime/signals.zig");
 pub const evidence = @import("runtime/evidence.zig");
 pub const runner = @import("runtime/runner.zig");

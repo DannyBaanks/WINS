@@ -1,9 +1,9 @@
-{"ts_ns": 145675993206372, "rel_us": 9813, "event": "START", "detail": "target=/tmp/wins-macho-corpus/sqlite/3.46.0/bin/sqlite3 run_id=real_sqlite3_3.46.0_version"}
-{"ts_ns": 145675998969907, "rel_us": 15576, "event": "IMAGE_MAPPED", "detail": "base=0x7c3625f1e000 slide=136567711719424 segs=5"}
-{"ts_ns": 145675999123989, "rel_us": 15730, "event": "ENTRYPOINT_RESOLVED", "detail": "entryoff=0xa27e entry_address=0x7c3625f2827e"}
-{"ts_ns": 145675999496294, "rel_us": 16103, "event": "DYLIB_GRAPH_READY", "detail": "images=1 deps=4"}
-{"ts_ns": 145676005215074, "rel_us": 21822, "event": "FIXUPS_APPLIED", "detail": "images=1"}
-{"ts_ns": 145676005327016, "rel_us": 21933, "event": "IMPORTS_RESOLVED", "detail": "symbols=187"}
-{"ts_ns": 145676005606796, "rel_us": 22213, "event": "TRANSFER_CONTROL", "detail": "rip=0x7c3625f2827e seccomp_trap=true"}
-{"ts_ns": 145676005728456, "rel_us": 22335, "event": "FIRST_EXTERNAL_CALL", "detail": "symbol=_atexit"}
-{"ts_ns": 145676006309176, "rel_us": 22916, "event": "EXIT", "detail": "return_code=0"}
+{"ts_ns": 16803933967818, "rel_us": 2775, "event": "START", "detail": "target=zig-out/real-corpus/sqlite/3.46.0/bin/sqlite3 run_id=real_sqlite3_3.46.0_version"}
+{"ts_ns": 16803935699991, "rel_us": 4507, "event": "IMAGE_MAPPED", "detail": "base=0x76e0eb803000 slide=130704100831232 segs=5"}
+{"ts_ns": 16803935727683, "rel_us": 4535, "event": "ENTRYPOINT_RESOLVED", "detail": "entryoff=0xa27e entry_address=0x76e0eb80d27e"}
+{"ts_ns": 16803935830015, "rel_us": 4637, "event": "DYLIB_GRAPH_READY", "detail": "images=1 deps=4"}
+{"ts_ns": 16803937500874, "rel_us": 6308, "event": "FIXUPS_APPLIED", "detail": "images=1"}
+{"ts_ns": 16803937533976, "rel_us": 6341, "event": "IMPORTS_RESOLVED", "detail": "symbols=187"}
+{"ts_ns": 16803937623133, "rel_us": 6431, "event": "TRANSFER_CONTROL", "detail": "rip=0x76e0eb80d27e seccomp_trap=true"}
+{"ts_ns": 16803937656366, "rel_us": 6464, "event": "FIRST_EXTERNAL_CALL", "detail": "symbol=_atexit"}
+{"ts_ns": 16803937823560, "rel_us": 6631, "event": "EXIT", "detail": "return_code=0"}

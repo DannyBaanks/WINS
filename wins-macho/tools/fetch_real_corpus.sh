@@ -4,14 +4,16 @@
 # this script reconstructs the exact bytes (SHA-256 pinned) from public GHCR.
 #
 # Usage: tools/fetch_real_corpus.sh [prefix]
-#   prefix defaults to /tmp/wins-macho-corpus
+#   prefix defaults to zig-out/real-corpus (inside the build dir, gitignored).
+#   Keeping it relative is deliberate: evidence then records portable paths.
 #
 # Provenance (all blobs are OCI layers of ghcr.io/homebrew/core/<formula>):
 #   sqlite 3.46.0  bottle tag 3.46.0.sonoma  layer sha256:f5991da9...c1ea9
 #   tree   2.3.2   bottle tag 2.3.2.sonoma   layer sha256:0d8db41e...fcd74
 set -euo pipefail
 
-PREFIX="${1:-/tmp/wins-macho-corpus}"
+cd "$(dirname "$0")/.."
+PREFIX="${1:-zig-out/real-corpus}"
 mkdir -p "$PREFIX"
 
 ghcr_token() {

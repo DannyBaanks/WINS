@@ -4,7 +4,7 @@
   "sizeofcmds": 1512,
   "flags": "0x200085",
   "entryoff": "0x5b64",
-  "entry_address": "0x7d847b7adb64",
-  "image_base": "0x7d847b7a8000",
-  "slide": 138003665813504
+  "entry_address": "0x79584166cb64",
+  "image_base": "0x795841667000",
+  "slide": 133415666348032
 }

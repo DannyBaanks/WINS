@@ -1,5 +1,8 @@
 const std = @import("std");
 const trace = @import("../runtime/trace.zig");
+const stats = @import("../runtime/stats.zig");
+const signals = @import("../runtime/signals.zig");
+const evidence = @import("../runtime/evidence.zig");
 const fs_shim = @import("filesystem.zig");
 const objc_shim = @import("objc.zig");
 const foundation = @import("foundation.zig");
@@ -614,6 +617,7 @@ fn shim_swbuf(c: c_int, stream: *anyopaque) callconv(.c) c_int {
 }
 
 fn record(sym: []const u8) void {
+    stats.noteShim();
     if (trace.active_tracer) |t| {
         t.recordExternalCall(sym);
     }
@@ -724,6 +728,10 @@ fn shim_exit(status: c_int) callconv(.c) noreturn {
     if (trace.active_tracer) |t| {
         t.record(.EXIT, "via=_exit status={d}", .{status});
     }
+    if (signals.active_evidence_dir) |dir| {
+        evidence.writeExitVerdict(dir, signals.active_target_path orelse "?", status);
+    }
+    stats.finish();
     exit(status);
 }
 
@@ -732,11 +740,16 @@ fn shim__exit(status: c_int) callconv(.c) noreturn {
     if (trace.active_tracer) |t| {
         t.record(.EXIT, "via=__exit status={d}", .{status});
     }
+    if (signals.active_evidence_dir) |dir| {
+        evidence.writeExitVerdict(dir, signals.active_target_path orelse "?", status);
+    }
+    stats.finish();
     _exit(status);
 }
 
 fn shim_abort() callconv(.c) noreturn {
     record("_abort");
+    stats.finish();
     abort();
 }
 

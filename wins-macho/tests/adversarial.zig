@@ -630,3 +630,28 @@ test "darwin sqlite3 ABI: statfs$INODE64, recursive pthread_mutexattr, malloc_zo
     try std.testing.expect(z_size(zone, p) >= 128);
     z_free(zone, p);
 }
+
+test "stats: trap numbers classified (BSD / Mach / other) and shim calls counted" {
+    const stats = wins_macho.stats;
+    stats.reset();
+    stats.enabled = true;
+    defer {
+        stats.enabled = false;
+        stats.reset();
+    }
+
+    stats.noteTrap(0x2000004); // Darwin BSD SYS_write
+    stats.noteTrap(0x2000004);
+    stats.noteTrap(0x100001a); // mach_reply_port
+    stats.noteTrap(0xdead0001); // neither BSD nor Mach
+    stats.noteUnsupported();
+    stats.noteShim();
+
+    try std.testing.expectEqual(@as(u64, 4), stats.total_traps);
+    try std.testing.expectEqual(@as(u64, 1), stats.unsupported);
+    try std.testing.expectEqual(@as(u64, 1), stats.shim_calls);
+    try std.testing.expectEqual(@as(u64, 1), stats.other_counts);
+    try std.testing.expectEqual(@as(u32, 2), stats.bsd_counts[4]);
+    try std.testing.expectEqual(@as(u32, 1), stats.mach_counts[26]);
+    try std.testing.expectEqual(@as(u32, 0), stats.bsd_counts[26]);
+}

@@ -5,6 +5,7 @@ const entry = @import("../loader/entry.zig");
 const resolver = @import("../dyld/resolver.zig");
 const trace = @import("trace.zig");
 const signals = @import("signals.zig");
+const stats = @import("stats.zig");
 const evidence = @import("evidence.zig");
 const shims = @import("../darwin/shims.zig");
 
@@ -15,6 +16,7 @@ pub const RunOptions = struct {
     inspect_only: bool = false,
     write_evidence: bool = true,
     lib_dirs: []const []const u8 = &.{},
+    stats: bool = false,
 };
 
 fn readWholeFile(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
@@ -38,6 +40,7 @@ fn readWholeFile(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
 }
 
 pub fn runTarget(allocator: std.mem.Allocator, io: std.Io, opts: RunOptions) !c_int {
+    stats.enabled = opts.stats;
     var tracer = trace.Tracer.init(allocator);
     defer tracer.deinit();
     trace.active_tracer = &tracer;
@@ -142,6 +145,7 @@ pub fn runTarget(allocator: std.mem.Allocator, io: std.Io, opts: RunOptions) !c_
     const rc = entry.transferControl(ctx);
     shims.runMachoAtexitHandlers();
     tracer.record(.EXIT, "return_code={d}", .{rc});
+    stats.finish();
 
     if (opts.write_evidence) {
         evidence.writeRunEvidence(allocator, evidence_dir, opts.target_path, raw, &dyld, &tracer, rc, seccomp_ok);

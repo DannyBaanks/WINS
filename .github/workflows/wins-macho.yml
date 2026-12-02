@@ -1,0 +1,47 @@
+name: wins-macho
+
+on:
+  push:
+    paths:
+      - 'wins-macho/**'
+      - '.github/workflows/wins-macho.yml'
+  pull_request:
+    paths:
+      - 'wins-macho/**'
+      - '.github/workflows/wins-macho.yml'
+
+jobs:
+  linux-x86_64:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Zig 0.16.0
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+
+      - name: Install oracle and fetch tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends sqlite3 curl python3 ca-certificates
+
+      - name: Build and unit tests
+        working-directory: wins-macho
+        run: zig build && zig build test
+
+      - name: Fetch pinned real-world corpus (Homebrew bottles, SHA-256 pinned)
+        working-directory: wins-macho
+        run: ./tools/fetch_real_corpus.sh
+
+      - name: Real-corpus gate (sqlite3 + tree vs Linux oracle)
+        working-directory: wins-macho
+        run: ./tools/gate_real_corpus.sh
+
+      - name: Upload evidence on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wins-macho-evidence
+          path: wins-macho/evidence
+          if-no-files-found: ignore

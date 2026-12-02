@@ -1,4 +1,4 @@
-/tmp/wins-macho-corpus/tree
+zig-out/real-corpus/tree
 └── 2.3.2
 
 2 directories, 0 files

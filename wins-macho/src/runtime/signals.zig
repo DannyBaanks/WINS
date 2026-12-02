@@ -1,5 +1,6 @@
 const std = @import("std");
 const trace = @import("trace.zig");
+const stats = @import("stats.zig");
 const c_uctx = @cImport({
     @cInclude("ucontext.h");
 });
@@ -47,6 +48,7 @@ pub fn handleDarwinSyscallOrCrash(sig: std.os.linux.SIG, info: *const std.posix.
 
         if (sig == linux.SIG.SYS) {
             // Check Darwin BSD syscall (0x2000000 | num) or Mach trap (0x1000000 | num)
+            stats.noteTrap(rax);
             if (rax == 0x2000004) {
                 // Darwin BSD SYS_write(fd, buf, count): CF=1 + positive errno on error, CF=0 on success
                 const res = linux.write(@intCast(rdi), @ptrFromInt(rsi), rdx);
@@ -72,6 +74,7 @@ pub fn handleDarwinSyscallOrCrash(sig: std.os.linux.SIG, info: *const std.posix.
                     "UNKNOWN_SYSCALL";
                 t.record(.FIRST_UNSUPPORTED_KERNEL_BOUNDARY, "class={s} rax=0x{x} rip=0x{x}", .{ kind_str, rax, rip });
             }
+            stats.noteUnsupported();
         }
     }
 
@@ -109,6 +112,7 @@ pub fn handleDarwinSyscallOrCrash(sig: std.os.linux.SIG, info: *const std.posix.
         }
     }
 
+    stats.finish();
     linux.exit_group(@intCast(128 + @as(u8, @truncate(@as(u32, @bitCast(sig_num))))));
 }
 
