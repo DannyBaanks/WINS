@@ -284,7 +284,15 @@ func main() {
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "pong") })}
 	go srv.Serve(ln)
-	resp, err := http.Get("http://" + ln.Addr().String() + "/")
+	var resp *http.Response
+	var err error
+	for i := 0; i < 40; i++ {
+		resp, err = http.Get("http://" + ln.Addr().String() + "/")
+		if err == nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	body := ""
 	if err == nil {
 		bb, _ := io.ReadAll(resp.Body)
@@ -388,7 +396,32 @@ if [ -x "$GITB" ]; then
     fi
 fi
 
-# 20. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
+# 20. openssl 3.5.4: the bottle's own libcrypto runs (guest crypto code).
+OSSL="$CORPUS/openssl@3/3.5.4/bin/openssl"
+if [ -x "$OSSL" ]; then
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$OSSL" version)"
+    case "$out" in
+        "OpenSSL 3.5.4 "*) ok "openssl version: $(echo "$out" | head -1)" ;;
+        *)                 bad "openssl version: $out" ;;
+    esac
+    printf 'wins openssl\n' > "$TMP/o.txt"
+    got="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$OSSL" dgst -sha256 "$TMP/o.txt" | sed 's/.*= //')"
+    want="$(sha256sum "$TMP/o.txt" | cut -d' ' -f1)"
+    if [ "$got" = "$want" ]; then
+        ok "openssl dgst -sha256 == host oracle"
+    else
+        bad "openssl dgst: $got != $want"
+    fi
+    "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$OSSL" enc -aes-256-cbc -pbkdf2 -salt -pass pass:g -in "$TMP/o.txt" -out "$TMP/o.enc" >/dev/null 2>&1
+    "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$OSSL" enc -d -aes-256-cbc -pbkdf2 -pass pass:g -in "$TMP/o.enc" -out "$TMP/o.dec" >/dev/null 2>&1
+    if cmp -s "$TMP/o.txt" "$TMP/o.dec"; then
+        ok "openssl aes-256-cbc+pbkdf2 roundtrip"
+    else
+        bad "openssl aes roundtrip mismatch"
+    fi
+fi
+
+# 21. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
 if [ -n "$ORACLE" ]; then
     line="$(./zig-out/bin/wins_macho_diff --loader ./zig-out/bin/wins_macho --macho "$SQLITE3" \
         --oracle "$ORACLE" --mode sql --iterations 100 --seed 20261201 :memory: 2>&1 | tail -1)"

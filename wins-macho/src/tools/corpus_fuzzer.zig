@@ -164,17 +164,7 @@ fn analyzeBinary(
     var native_lib_flags = try allocator.alloc(bool, parsed.dylibs.len);
     defer allocator.free(native_lib_flags);
     for (parsed.dylibs, 0..) |d, di| {
-        if (shims.nativeLinuxLibraryForDylib(d.name) != null) {
-            local_dylib_flags[di] = false;
-            native_lib_flags[di] = true;
-            continue;
-        }
-        native_lib_flags[di] = false;
-        if (shims.isDarwinSystemDylib(d.name)) {
-            local_dylib_flags[di] = false;
-            continue;
-        }
-        // Check if available in any lib_dir by basename
+        // Local bottle dylibs win over host substitutes, mirroring the loader.
         var found_local = false;
         const base = std.fs.path.basename(d.name);
         for (lib_dirs) |ld| {
@@ -187,10 +177,23 @@ fn analyzeBinary(
                 break;
             }
         }
-        local_dylib_flags[di] = found_local;
-        if (!found_local and !d.weak) {
-            missing_dylibs += 1;
+        if (found_local) {
+            local_dylib_flags[di] = true;
+            native_lib_flags[di] = false;
+            continue;
         }
+        if (shims.nativeLinuxLibraryForDylib(d.name) != null) {
+            local_dylib_flags[di] = false;
+            native_lib_flags[di] = true;
+            continue;
+        }
+        native_lib_flags[di] = false;
+        if (shims.isDarwinSystemDylib(d.name)) {
+            local_dylib_flags[di] = false;
+            continue;
+        }
+        local_dylib_flags[di] = false;
+        if (!d.weak) missing_dylibs += 1;
     }
 
     // Collect unique imported symbols (from both LC_DYLD_INFO and LC_DYLD_CHAINED_FIXUPS)

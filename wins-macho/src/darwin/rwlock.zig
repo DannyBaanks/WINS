@@ -13,7 +13,7 @@ extern "c" fn pthread_rwlock_rdlock(lock: *anyopaque) c_int;
 extern "c" fn pthread_rwlock_wrlock(lock: *anyopaque) c_int;
 extern "c" fn pthread_rwlock_unlock(lock: *anyopaque) c_int;
 
-const MAX_LOCKS = 32;
+const MAX_LOCKS = 512;
 const LOCK_SPACE = 64;
 
 const Slot = struct {

@@ -1,0 +1,25 @@
+# openssl 3.5.4 under WINS-MachO (raw)
+# date: 2026-12-02T15:27:53-06:00
+# openssl sha256: 64710972880ef63da3e2e26e5a14e2ea989473eae651ef03129d15acb92ab4aa
+# libcrypto sha256: 0f68a4f3cbaddda95aedeef9ef2fe7eb2fc8411a07fe9dbe3872eb6d45b9a658
+
+## version (Library line proves the bottle's own libcrypto ran)
+OpenSSL 3.5.4 30 Sep 2025 (Library: OpenSSL 3.5.4 30 Sep 2025)
+
+## sha256 vs host oracle
+SHA2-256(/tmp/opencode/ossl_ev/o.txt)= be3385766914bb8a8260578327cbe22230449ef16001036d77d63d2410b09d0c
+oracle: be3385766914bb8a8260578327cbe22230449ef16001036d77d63d2410b09d0c
+
+## aes-256-cbc + pbkdf2 roundtrip
+roundtrip: OK
+
+## rsa:2048 + self-signed cert, then parse it
+subject=CN=wins
+c.pem 1099
+k.pem 1704
+
+## loader facts reached here
+# - @@HOMEBREW_CELLAR@@/@@HOMEBREW_PREFIX@@ expanded to the corpus root
+# - bottle dylibs win over host substitutes with the same basename
+# - /usr/local/etc/<formula>/... -> <formula>/<ver>/.bottle/etc/...
+# - rwlock shadow table raised 32 -> 512 (OpenSSL DRBG lock exhaustion)

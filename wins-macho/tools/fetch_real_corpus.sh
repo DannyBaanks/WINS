@@ -44,6 +44,7 @@ BOTTLES=(
     "rtmpdump|2.6.sonoma.1|89c063d3d0b8bb6d8a63c5cc47a3ace403dee9c99bd3d10e3c1e8efd58ee3bb3|rtmpdump-2.6.sonoma.1.tar.gz"
     "brotli|1.1.0.monterey|cf6f8a635958840ef85cae1464250454cb37fc15a84e74d3d8e3d16e578c146f|brotli-1.1.0.monterey.tar.gz"
     "git|2.45.0.sonoma|4871314d2c6eff247f82c3d792487b69d66398f34e022cee96d8feca6031889b|git-2.45.0.sonoma.tar.gz"
+    "openssl/3|3.5.4.sonoma|65fc3dcb782c5a053442ecb99c25f0a0b3ea27a6572bddb968d762fd876db516|openssl-3.5.4.sonoma.tar.gz"
 )
 
 fetch_layer() { # formula digest-hex outfile
@@ -103,6 +104,7 @@ check "$PREFIX/libnghttp2/1.65.0/lib/libnghttp2.14.dylib" be1c2f4eed06fc34b0f9cf
 check "$PREFIX/rtmpdump/2.6/lib/librtmp.1.dylib" 537259805d614e63570596ade17ca44a56cf6acd39ea1d5db66274d061e256af
 check "$PREFIX/brotli/1.1.0/lib/libbrotlienc.1.dylib" 57c308302722064d2dbf80a5bb8be3f8bc1a683aa3818ba42b628bbb54323b9d
 check "$PREFIX/git/2.45.0/bin/git"               9c55eb2c586cfcb2677f5427fdb23ab338dc53dff37a9342b16ab248140d42a7
+check "$PREFIX/openssl@3/3.5.4/bin/openssl" 64710972880ef63da3e2e26e5a14e2ea989473eae651ef03129d15acb92ab4aa
 
 echo
 echo "corpus ready under $PREFIX"

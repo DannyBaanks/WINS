@@ -123,56 +123,103 @@ pub const DyldContext = struct {
             errdefer self.allocator.free(ord_map);
 
             for (dylibs, 0..) |d, di| {
-                if (shims.nativeLinuxLibraryForDylib(d.name)) |so_name| {
-                    ord_map[di] = .{ .kind = .LINUX_NATIVE_LIB, .image_index = null, .name = d.name };
-                    try self.deps.append(self.allocator, .{
-                        .requested_name = d.name,
-                        .resolved_path = std.mem.span(so_name),
-                        .kind = .LINUX_NATIVE_LIB,
-                        .image_index = null,
-                    });
-                    continue;
-                }
-                if (shims.isDarwinSystemDylib(d.name)) {
-                    ord_map[di] = .{ .kind = .DARWIN_SHIM, .image_index = null, .name = d.name };
-                    try self.deps.append(self.allocator, .{
-                        .requested_name = d.name,
-                        .resolved_path = "darwin-shim://libSystem.B.dylib",
-                        .kind = .DARWIN_SHIM,
-                        .image_index = null,
-                    });
-                    continue;
+                // A bottle that ships its own dylib (openssl, zlib, ...) wins
+                // over a host substitute with the same basename.
+                const dep_base = std.fs.path.basename(d.name);
+                var local_cand: ?[]const u8 = null;
+                for (self.lib_dirs) |ldir| {
+                    const cand = try std.fmt.allocPrint(self.allocator, "{s}/{s}", .{ ldir, dep_base });
+                    const cz = try self.allocator.dupeZ(u8, cand);
+                    const ok = std.c.access(cz.ptr, 0) == 0;
+                    self.allocator.free(cz);
+                    if (ok) {
+                        local_cand = cand;
+                        break;
+                    }
+                    self.allocator.free(cand);
                 }
 
-                // Combine image rpaths and executable rpaths
-                var all_rpaths: std.ArrayList([]const u8) = .empty;
-                defer all_rpaths.deinit(self.allocator);
-                try all_rpaths.appendSlice(self.allocator, img_rpaths);
-                if (idx != 0) {
-                    try all_rpaths.appendSlice(self.allocator, self.images.items[0].parsed.rpaths);
+                if (local_cand == null) {
+                    if (shims.nativeLinuxLibraryForDylib(d.name)) |so_name| {
+                        ord_map[di] = .{ .kind = .LINUX_NATIVE_LIB, .image_index = null, .name = d.name };
+                        try self.deps.append(self.allocator, .{
+                            .requested_name = d.name,
+                            .resolved_path = std.mem.span(so_name),
+                            .kind = .LINUX_NATIVE_LIB,
+                            .image_index = null,
+                        });
+                        continue;
+                    }
+                    if (shims.isDarwinSystemDylib(d.name)) {
+                        ord_map[di] = .{ .kind = .DARWIN_SHIM, .image_index = null, .name = d.name };
+                        try self.deps.append(self.allocator, .{
+                            .requested_name = d.name,
+                            .resolved_path = "darwin-shim://libSystem.B.dylib",
+                            .kind = .DARWIN_SHIM,
+                            .image_index = null,
+                        });
+                        continue;
+                    }
                 }
 
-                var resolved_opt = try rpath.expandLoadPath(
-                    self.allocator,
-                    d.name,
-                    self.executable_path,
-                    img_path,
-                    all_rpaths.items,
-                );
+                // Homebrew bottles reference @@HOMEBREW_CELLAR@@ (and friends)
+                // in install names; brew rewrites them at install time. Point
+                // them at the extracted corpus root.
+                var dep_name: []const u8 = d.name;
+                if (self.lib_dirs.len > 0) {
+                    if (std.fs.path.dirname(self.lib_dirs[0])) |root| {
+                        inline for (.{ "@@HOMEBREW_CELLAR@@", "@@HOMEBREW_PREFIX@@", "@@HOMEBREW_REPOSITORY@@" }) |ph| {
+                            if (std.mem.startsWith(u8, dep_name, ph)) {
+                                dep_name = try std.fmt.allocPrint(self.allocator, "{s}{s}", .{ root, dep_name[ph.len..] });
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                var resolved_opt: ?[]const u8 = local_cand;
+                if (resolved_opt == null) {
+                    // Combine image rpaths and executable rpaths
+                    var all_rpaths: std.ArrayList([]const u8) = .empty;
+                    defer all_rpaths.deinit(self.allocator);
+                    try all_rpaths.appendSlice(self.allocator, img_rpaths);
+                    if (idx != 0) {
+                        try all_rpaths.appendSlice(self.allocator, self.images.items[0].parsed.rpaths);
+                    }
+                    resolved_opt = try rpath.expandLoadPath(
+                        self.allocator,
+                        dep_name,
+                        self.executable_path,
+                        img_path,
+                        all_rpaths.items,
+                    );
+                }
+                if (resolved_opt) |rp| {
+                    const rz = try self.allocator.dupeZ(u8, rp);
+                    defer self.allocator.free(rz);
+                    if (std.c.access(rz.ptr, 0) != 0) {
+                        self.allocator.free(rp);
+                        resolved_opt = null;
+                    }
+                }
                 if (resolved_opt == null and self.lib_dirs.len > 0) {
-                    const base = std.fs.path.basename(d.name);
+                    const base = std.fs.path.basename(dep_name);
                     for (self.lib_dirs) |ldir| {
                         const cand = try std.fmt.allocPrint(self.allocator, "{s}/{s}", .{ ldir, base });
                         const c_cand = try self.allocator.dupeZ(u8, cand);
-                        defer self.allocator.free(c_cand);
                         if (std.c.access(c_cand.ptr, 0) == 0) {
+                            self.allocator.free(c_cand);
                             resolved_opt = cand;
                             break;
                         }
+                        self.allocator.free(c_cand);
                         self.allocator.free(cand);
                     }
                 }
 
+                if (std.c.getenv("WINS_MACHO_DEP_LOG") != null) {
+                    std.debug.print("[dep] {s} => {?s}\n", .{ dep_name, resolved_opt });
+                }
                 if (resolved_opt) |resolved_path| {
                     try self.owned_paths.append(self.allocator, resolved_path);
                     // Check if already loaded

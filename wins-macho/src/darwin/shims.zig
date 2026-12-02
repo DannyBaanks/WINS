@@ -438,6 +438,8 @@ extern "c" fn pthread_key_delete(key: c_uint) c_int;
 extern "c" fn pthread_setcancelstate(state: c_int, oldstate: ?*c_int) c_int;
 extern "c" fn statvfs(path: [*:0]const u8, buf: *anyopaque) c_int;
 extern "c" fn vfscanf(stream: ?*anyopaque, fmt: [*:0]const u8, ap: std.builtin.VaList) c_int;
+extern "c" fn mlock(addr: ?*const anyopaque, len: usize) c_int;
+extern "c" fn munlock(addr: ?*const anyopaque, len: usize) c_int;
 extern "c" fn _Exit(status: c_int) noreturn;
 extern "c" fn pthread_equal(t1: usize, t2: usize) c_int;
 extern "c" fn pthread_rwlock_init(lock: *anyopaque, attr: ?*const anyopaque) c_int;
@@ -4604,6 +4606,35 @@ threadlocal var brew_path_buf: [1024]u8 = undefined;
 fn rewriteBrewPath(pathz: [*:0]const u8) [*:0]const u8 {
     const root = brew_prefix orelse return pathz;
     const p = std.mem.span(pathz);
+    if (std.mem.startsWith(u8, p, "/usr/local/etc/")) {
+        const rest = p["/usr/local/etc/".len..];
+        const slash = std.mem.indexOfScalar(u8, rest, '/') orelse rest.len;
+        const formula = rest[0..slash];
+        for (opt_entries[0..opt_n]) |e| {
+            if (!std.mem.eql(u8, e.formula, formula)) continue;
+            const mid = "/.bottle/etc/";
+            const total = root.len + 1 + e.formula.len + 1 + e.version.len + mid.len + rest.len;
+            if (total >= brew_path_buf.len) return pathz;
+            var off: usize = 0;
+            @memcpy(brew_path_buf[off .. off + root.len], root);
+            off += root.len;
+            brew_path_buf[off] = '/';
+            off += 1;
+            @memcpy(brew_path_buf[off .. off + e.formula.len], e.formula);
+            off += e.formula.len;
+            brew_path_buf[off] = '/';
+            off += 1;
+            @memcpy(brew_path_buf[off .. off + e.version.len], e.version);
+            off += e.version.len;
+            @memcpy(brew_path_buf[off .. off + mid.len], mid);
+            off += mid.len;
+            @memcpy(brew_path_buf[off .. off + rest.len], rest);
+            off += rest.len;
+            brew_path_buf[off] = 0;
+            if (access(@ptrCast(&brew_path_buf), 0) == 0) return @ptrCast(&brew_path_buf);
+        }
+        return pathz;
+    }
     if (std.mem.startsWith(u8, p, "/usr/local/opt/")) {
         const rest = p["/usr/local/opt/".len..];
         const slash = std.mem.indexOfScalar(u8, rest, '/') orelse rest.len;
@@ -5037,6 +5068,12 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_getpgid", .linux_equiv = "libc:getpgid", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getpgid) },
         .{ .darwin_symbol = "_getppid", .linux_equiv = "libc:getppid", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getppid) },
         .{ .darwin_symbol = "_getgrnam", .linux_equiv = "libc:getgrnam", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getgrnam) },
+        .{ .darwin_symbol = "_dladdr", .linux_equiv = "custom:guests have no host module info", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_dladdr) },
+        .{ .darwin_symbol = "_getcontext", .linux_equiv = "stub:-1 (no ucontext)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_getcontext) },
+        .{ .darwin_symbol = "_setcontext", .linux_equiv = "stub:-1 (no ucontext)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_setcontext) },
+        .{ .darwin_symbol = "_makecontext", .linux_equiv = "stub:noop", .status = .THIN_SHIM, .address = @intFromPtr(&shim_makecontext) },
+        .{ .darwin_symbol = "_mlock", .linux_equiv = "libc:mlock", .status = .NATIVE_MAPPING, .address = @intFromPtr(&mlock) },
+        .{ .darwin_symbol = "_munlock", .linux_equiv = "libc:munlock", .status = .NATIVE_MAPPING, .address = @intFromPtr(&munlock) },
         .{ .darwin_symbol = "_link", .linux_equiv = "libc:link", .status = .NATIVE_MAPPING, .address = @intFromPtr(&link) },
         .{ .darwin_symbol = "_strtoumax", .linux_equiv = "libc:strtoumax", .status = .NATIVE_MAPPING, .address = @intFromPtr(&strtoumax) },
         .{ .darwin_symbol = "_pthread_exit", .linux_equiv = "libc:pthread_exit", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_exit) },
@@ -6125,3 +6162,26 @@ fn shim_fsevent_noop_ptr(_: ?*anyopaque) callconv(.c) void {
 fn shim_fsevent_set_queue(_: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {}
 fn shim_fsevent_start(_: ?*anyopaque) callconv(.c) u8 { return 0; }
 fn shim_fsevent_stop(_: ?*anyopaque) callconv(.c) void {}
+
+extern "c" fn dladdr(addr: ?*const anyopaque, info: *anyopaque) c_int;
+
+fn shim_dladdr(addr: ?*const anyopaque, info: ?*anyopaque) callconv(.c) c_int {
+    record("_dladdr");
+    const out = info orelse return 0;
+    if (dladdr(addr, out) != 0) return 1;
+    const bytes: [*]u8 = @ptrCast(out);
+    @memset(bytes[0..32], 0);
+    return 0;
+}
+
+fn shim_getcontext(_: ?*anyopaque) callconv(.c) c_int {
+    record("_getcontext");
+    return -1; // ucontext is not translated; callers must handle failure
+}
+fn shim_setcontext(_: ?*const anyopaque) callconv(.c) c_int {
+    record("_setcontext");
+    return -1;
+}
+fn shim_makecontext(_: ?*anyopaque, _: ?*const fn () callconv(.c) void, _: c_int, ...) callconv(.c) void {
+    record("_makecontext");
+}
