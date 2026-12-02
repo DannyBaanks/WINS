@@ -135,13 +135,28 @@ else
     bad "wget missing from corpus"
 fi
 
-# 10. tree: directory listing and --version both exit 0.
+# 10. wget end-to-end: fetch a file from a local HTTP server (sockets +
+# getaddrinfo + Darwin addrinfo layout).
+if [ -x "$WGET" ] && command -v python3 >/dev/null; then
+    PORT=$((18000 + ($$ % 1000)))
+    mkdir -p "$TMP/www"
+    printf 'wins-macho-http-ok\n' > "$TMP/www/probe.txt"
+    ( cd "$TMP/www" && python3 -m http.server "$PORT" --bind 127.0.0.1 >/dev/null 2>&1 ) &
+    SRV=$!
+    for _ in $(seq 1 50); do (exec 3<>/dev/tcp/127.0.0.1/$PORT) 2>/dev/null && break; sleep 0.1; done
+    body="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$WGET" -qO- "http://127.0.0.1:$PORT/probe.txt" 2>/dev/null)"
+    kill "$SRV" 2>/dev/null || true
+    wait "$SRV" 2>/dev/null || true
+    [ "$body" = "wins-macho-http-ok" ] && ok "wget HTTP GET (local server)" || bad "wget HTTP GET: $body"
+fi
+
+# 11. tree: directory listing and --version both exit 0.
 ./zig-out/bin/wins_macho --quiet --no-evidence "$TREE" -L 1 "$CORPUS/tree" >/dev/null 2>&1 &&
     ok "tree -L 1" || bad "tree -L 1"
 ./zig-out/bin/wins_macho --quiet --no-evidence "$TREE" --version >/dev/null 2>&1 &&
     ok "tree --version" || bad "tree --version"
 
-# 11. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
+# 12. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
 if [ -n "$ORACLE" ]; then
     line="$(./zig-out/bin/wins_macho_diff --loader ./zig-out/bin/wins_macho --macho "$SQLITE3" \
         --oracle "$ORACLE" --mode sql --iterations 100 --seed 20261201 :memory: 2>&1 | tail -1)"

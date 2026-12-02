@@ -1379,6 +1379,83 @@ const LinuxAddrinfo = extern struct {
     ai_next: ?*LinuxAddrinfo,
 };
 
+// Darwin puts ai_canonname BEFORE ai_addr; glibc does the opposite, so the
+// chain returned by getaddrinfo must be rebuilt, not cast.
+const DarwinAddrinfo = extern struct {
+    ai_flags: c_int,
+    ai_family: c_int,
+    ai_socktype: c_int,
+    ai_protocol: c_int,
+    ai_addrlen: u32,
+    ai_canonname: ?[*:0]u8,
+    ai_addr: ?*anyopaque,
+    ai_next: ?*DarwinAddrinfo,
+};
+
+const AddrMap = struct { guest: ?*anyopaque = null, linux: ?*LinuxAddrinfo = null };
+var addr_maps: [16]AddrMap = [_]AddrMap{.{}} ** 16;
+var addr_mutex: [64]u8 align(8) = .{0} ** 64;
+
+fn darwinFamilyOf(linux_family: c_int) c_int {
+    return switch (linux_family) {
+        10 => 30,
+        else => linux_family,
+    };
+}
+
+fn buildDarwinChain(lx: *LinuxAddrinfo) ?*DarwinAddrinfo {
+    var head: ?*DarwinAddrinfo = null;
+    var tail: ?*DarwinAddrinfo = null;
+    var node: ?*LinuxAddrinfo = lx;
+    while (node) |n| {
+        const d = std.heap.c_allocator.create(DarwinAddrinfo) catch return head;
+        d.* = .{
+            .ai_flags = n.ai_flags,
+            .ai_family = darwinFamilyOf(n.ai_family),
+            .ai_socktype = n.ai_socktype,
+            .ai_protocol = n.ai_protocol,
+            .ai_addrlen = n.ai_addrlen,
+            .ai_canonname = if (n.ai_canonname) |c| std.heap.c_allocator.dupeZ(u8, std.mem.span(c)) catch null else null,
+            .ai_addr = null,
+            .ai_next = null,
+        };
+        if (n.ai_addr) |a| {
+            const copy = std.heap.c_allocator.alloc(u8, n.ai_addrlen) catch null;
+            if (copy) |buf| {
+                const src: [*]const u8 = @ptrCast(a);
+                const out = std.heap.c_allocator.alloc(u8, sock.max_sockaddr) catch null;
+                if (out) |ob| {
+                    const written = sock.toDarwin(ob.ptr, src[0..n.ai_addrlen], n.ai_addrlen);
+                    d.ai_addrlen = @intCast(written);
+                    @memcpy(buf[0..written], ob[0..written]);
+                    d.ai_addr = @ptrCast(buf.ptr);
+                    std.heap.c_allocator.free(ob);
+                } else {
+                    std.heap.c_allocator.free(buf);
+                }
+            }
+        }
+        if (tail) |t| t.ai_next = d else head = d;
+        tail = d;
+        node = n.ai_next;
+    }
+    return head;
+}
+
+fn freeDarwinChain(head: ?*DarwinAddrinfo) void {
+    var node = head;
+    while (node) |n| {
+        const next = n.ai_next;
+        if (n.ai_canonname) |c| std.heap.c_allocator.free(std.mem.span(c));
+        if (n.ai_addr) |a| {
+            const slice: [*]u8 = @ptrCast(a);
+            std.heap.c_allocator.free(slice[0..n.ai_addrlen]);
+        }
+        std.heap.c_allocator.destroy(n);
+        node = next;
+    }
+}
+
 // Darwin EAI_* are small positive numbers; Linux glibc uses negative values.
 pub fn darwinEaiFromLinux(rc: c_int) c_int {
     if (rc == 0) return 0;
@@ -1405,21 +1482,54 @@ pub fn linuxAiFlagsFromDarwin(flags: c_int) c_int {
     return out;
 }
 
-fn shim_getaddrinfo(node: ?[*:0]const u8, service: ?[*:0]const u8, hints: ?*const LinuxAddrinfo, res: *?*LinuxAddrinfo) callconv(.c) c_int {
+fn shim_getaddrinfo(node: ?[*:0]const u8, service: ?[*:0]const u8, hints: ?*const DarwinAddrinfo, res: *?*DarwinAddrinfo) callconv(.c) c_int {
     record("_getaddrinfo");
-    var lx_hints: LinuxAddrinfo = undefined;
+    var lx_hints: LinuxAddrinfo = std.mem.zeroes(LinuxAddrinfo);
     var lx_ptr: ?*const LinuxAddrinfo = null;
     if (hints) |h| {
-        lx_hints = h.*;
         lx_hints.ai_flags = linuxAiFlagsFromDarwin(h.ai_flags);
+        lx_hints.ai_family = sock.linuxFamily(h.ai_family);
+        lx_hints.ai_socktype = h.ai_socktype;
+        lx_hints.ai_protocol = h.ai_protocol;
         lx_ptr = &lx_hints;
     }
-    return darwinEaiFromLinux(getaddrinfo(node, service, lx_ptr, res));
+    var lx_res: ?*LinuxAddrinfo = null;
+    const rc = getaddrinfo(node, service, lx_ptr, &lx_res);
+    if (rc != 0) {
+        res.* = null;
+        return darwinEaiFromLinux(rc);
+    }
+    const head = buildDarwinChain(lx_res.?) orelse {
+        freeaddrinfo(lx_res);
+        res.* = null;
+        return 6; // EAI_MEMORY
+    };
+    res.* = head;
+
+    _ = pthread_mutex_lock(&addr_mutex);
+    for (&addr_maps) |*m| if (m.guest == null) {
+        m.guest = @ptrCast(head);
+        m.linux = lx_res;
+        break;
+    };
+    _ = pthread_mutex_unlock(&addr_mutex);
+    return 0;
 }
 
-fn shim_freeaddrinfo(res: ?*LinuxAddrinfo) callconv(.c) void {
+fn shim_freeaddrinfo(res: ?*DarwinAddrinfo) callconv(.c) void {
     record("_freeaddrinfo");
-    freeaddrinfo(res);
+    const guest = res orelse return;
+    var linux: ?*LinuxAddrinfo = null;
+    _ = pthread_mutex_lock(&addr_mutex);
+    for (&addr_maps) |*m| if (m.guest == @as(?*anyopaque, @ptrCast(guest))) {
+        linux = m.linux;
+        m.guest = null;
+        m.linux = null;
+        break;
+    };
+    _ = pthread_mutex_unlock(&addr_mutex);
+    freeDarwinChain(guest);
+    if (linux) |l| freeaddrinfo(l);
 }
 
 const LinuxUtsname = extern struct {
