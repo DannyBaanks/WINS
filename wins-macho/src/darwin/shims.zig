@@ -232,6 +232,10 @@ extern "c" fn pthread_key_create(key: *u32, destructor: ?*const fn (?*anyopaque)
 extern "c" fn pthread_getspecific(key: u32) ?*anyopaque;
 extern "c" fn pthread_setspecific(key: u32, value: ?*const anyopaque) c_int;
 extern "c" fn sched_yield() c_int;
+extern "c" fn pthread_sigmask(how: c_int, set: ?*const anyopaque, oset: ?*anyopaque) c_int;
+extern "c" fn setpgid(pid: c_int, pgid: c_int) c_int;
+extern "c" fn writev(fd: c_int, iov: ?*const anyopaque, iovcnt: c_int) isize;
+extern "c" fn readv(fd: c_int, iov: ?*anyopaque, iovcnt: c_int) isize;
 extern "c" fn dup(oldfd: c_int) c_int;
 extern "c" fn dup2(oldfd: c_int, newfd: c_int) c_int;
 extern "c" fn pipe(pipefd: *[2]c_int) c_int;
@@ -342,6 +346,16 @@ extern "c" fn pthread_rwlock_destroy(lock: *anyopaque) c_int;
 extern "c" fn pthread_rwlock_rdlock(lock: *anyopaque) c_int;
 extern "c" fn pthread_rwlock_wrlock(lock: *anyopaque) c_int;
 extern "c" fn pthread_rwlock_unlock(lock: *anyopaque) c_int;
+extern "c" fn pthread_attr_init(attr: *anyopaque) c_int;
+extern "c" fn pthread_attr_destroy(attr: *anyopaque) c_int;
+extern "c" fn pthread_attr_setdetachstate(attr: *anyopaque, state: c_int) c_int;
+extern "c" fn pthread_attr_getdetachstate(attr: *anyopaque, out: *c_int) c_int;
+extern "c" fn pthread_attr_setstacksize(attr: *anyopaque, size: usize) c_int;
+extern "c" fn pthread_detach(th: usize) c_int;
+extern "c" fn pthread_setname_np(th: usize, name: [*:0]const u8) c_int;
+extern "c" fn pthread_getname_np(th: usize, buf: [*]u8, len: usize) c_int;
+extern "c" fn pthread_getattr_np(th: usize, attr: *anyopaque) c_int;
+extern "c" fn pthread_attr_getstack(attr: *anyopaque, addr: *?*anyopaque, size: *usize) c_int;
 extern "c" var environ: [*c][*c]u8;
 
 // libm math functions (identical System V AMD64 ABI on Darwin & Linux)
@@ -1435,6 +1449,118 @@ fn shim_getdtablesize() callconv(.c) c_int {
         return if (lim[0] > std.math.maxInt(c_int)) std.math.maxInt(c_int) else @intCast(lim[0]);
     }
     return 256;
+}
+
+var stack_query_attr: [64]u8 align(16) = undefined;
+
+fn shim_pthread_get_stackaddr_np(th: usize) callconv(.c) ?*anyopaque {
+    record("_pthread_get_stackaddr_np");
+    if (pthread_getattr_np(th, &stack_query_attr) != 0) return null;
+    var addr: ?*anyopaque = null;
+    var size: usize = 0;
+    if (pthread_attr_getstack(&stack_query_attr, &addr, &size) != 0) return null;
+    const base = @intFromPtr(addr.?) + size; // Darwin returns the high end
+    return @ptrFromInt(base);
+}
+
+fn shim_pthread_get_stacksize_np(th: usize) callconv(.c) usize {
+    record("_pthread_get_stacksize_np");
+    if (pthread_getattr_np(th, &stack_query_attr) != 0) return 0;
+    var addr: ?*anyopaque = null;
+    var size: usize = 0;
+    if (pthread_attr_getstack(&stack_query_attr, &addr, &size) != 0) return 0;
+    return size;
+}
+
+// A loader must not change the host process credentials. Every privilege call
+// is refused (EPERM) instead of being forwarded to the Linux kernel.
+fn shim_deny_privilege_change(_: u32) callconv(.c) c_int {
+    record("_set*id");
+    __errno_location().* = 1; // EPERM
+    return -1;
+}
+fn shim_deny_setgroups(_: c_int, _: ?*const u32) callconv(.c) c_int {
+    record("_setgroups");
+    __errno_location().* = 1;
+    return -1;
+}
+
+fn shim_pthread_sigmask(how: c_int, dset: ?*const u32, doset: ?*u32) callconv(.c) c_int {
+    record("_pthread_sigmask");
+    var lx_set: std.os.linux.sigset_t = undefined;
+    var lx_old: std.os.linux.sigset_t = undefined;
+    const set_ptr: ?*const anyopaque = if (dset) |d| blk: {
+        lx_set = darwinSigsetToLinux(d.*);
+        break :blk &lx_set;
+    } else null;
+    const rc = pthread_sigmask(how, set_ptr, if (doset != null) &lx_old else null);
+    if (doset) |d| d.* = linuxSigsetToDarwin(lx_old);
+    return rc;
+}
+
+fn shim_readdir_r(dirp: ?*anyopaque, entry: ?*fs_shim.DarwinDirent64, result: ?*?*fs_shim.DarwinDirent64) callconv(.c) c_int {
+    record("_readdir_r$INODE64");
+    const d = fs_shim.shim_readdir(@ptrCast(dirp));
+    if (d == null) {
+        if (result) |r| r.* = null;
+        return 0;
+    }
+    if (entry) |e| e.* = d.?.*;
+    if (result) |r| r.* = entry;
+    return 0;
+}
+
+fn shim_psattr_init(a: *anyopaque) callconv(.c) c_int {
+    record("_posix_spawnattr_init");
+    const bytes: [*]u8 = @ptrCast(a);
+    @memset(bytes[0..64], 0); // Darwin spawnattr is small; zero what we can
+    return 0;
+}
+fn shim_psattr_destroy(_: *anyopaque) callconv(.c) c_int {
+    record("_posix_spawnattr_destroy");
+    return 0;
+}
+fn shim_psattr_setflags(_: *anyopaque, _: c_short) callconv(.c) c_int {
+    record("_posix_spawnattr_setflags");
+    return 0;
+}
+fn shim_psattr_getflags(_: *anyopaque, out: *c_short) callconv(.c) c_int {
+    record("_posix_spawnattr_getflags");
+    out.* = 0;
+    return 0;
+}
+fn shim_psattr_setpgroup(_: *anyopaque, _: c_int) callconv(.c) c_int {
+    record("_posix_spawnattr_setpgroup");
+    return 0;
+}
+fn shim_psattr_getpgroup(_: *anyopaque, out: *c_int) callconv(.c) c_int {
+    record("_posix_spawnattr_getpgroup");
+    out.* = 0;
+    return 0;
+}
+fn shim_posix_spawnp(pid: *c_int, file: [*:0]const u8, fa: ?*const anyopaque, attr: ?*const anyopaque, argv: [*:null]const ?[*:0]const u8, envp: [*:null]const ?[*:0]const u8) callconv(.c) c_int {
+    record("_posix_spawnp");
+    _ = pid;
+    _ = file;
+    _ = fa;
+    _ = attr;
+    _ = argv;
+    _ = envp;
+    return 38; // ENOSYS
+}
+fn shim_psattr_setsig(_: *anyopaque, _: ?*const anyopaque, _: c_int) callconv(.c) c_int {
+    record("_posix_spawnattr_setsig");
+    return 0;
+}
+fn shim_posix_spawn(pid: *c_int, path: [*:0]const u8, fa: ?*const anyopaque, attr: ?*const anyopaque, argv: [*:null]const ?[*:0]const u8, envp: [*:null]const ?[*:0]const u8) callconv(.c) c_int {
+    record("_posix_spawn");
+    _ = pid;
+    _ = path;
+    _ = fa;
+    _ = attr;
+    _ = argv;
+    _ = envp;
+    return 38; // ENOSYS: spawning guest Mach-O children is not implemented
 }
 
 fn shim_CFArrayGetCount(a: ?*anyopaque) callconv(.c) c_long {
@@ -3597,6 +3723,26 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_posix_spawn_file_actions_addopen", .linux_equiv = "libc:posix_spawn_file_actions_addopen", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shim_psa_addopen) },
         .{ .darwin_symbol = "_posix_spawn_file_actions_addclose", .linux_equiv = "libc:posix_spawn_file_actions_addclose", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shim_psa_addclose) },
         .{ .darwin_symbol = "_posix_spawn_file_actions_adddup2", .linux_equiv = "libc:posix_spawn_file_actions_adddup2", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shim_psa_adddup2) },
+        .{ .darwin_symbol = "_posix_spawnattr_init", .linux_equiv = "reimplemented:zeroed", .status = .THIN_SHIM, .address = @intFromPtr(&shim_psattr_init) },
+        .{ .darwin_symbol = "_posix_spawnattr_destroy", .linux_equiv = "reimplemented:noop", .status = .THIN_SHIM, .address = @intFromPtr(&shim_psattr_destroy) },
+        .{ .darwin_symbol = "_posix_spawnattr_setflags", .linux_equiv = "reimplemented:noop", .status = .THIN_SHIM, .address = @intFromPtr(&shim_psattr_setflags) },
+        .{ .darwin_symbol = "_posix_spawnattr_getflags", .linux_equiv = "reimplemented:0", .status = .THIN_SHIM, .address = @intFromPtr(&shim_psattr_getflags) },
+        .{ .darwin_symbol = "_posix_spawnattr_setsigdefault", .linux_equiv = "reimplemented:noop", .status = .THIN_SHIM, .address = @intFromPtr(&shim_psattr_setsig) },
+        .{ .darwin_symbol = "_posix_spawnattr_setsigmask", .linux_equiv = "reimplemented:noop", .status = .THIN_SHIM, .address = @intFromPtr(&shim_psattr_setsig) },
+        .{ .darwin_symbol = "_posix_spawn", .linux_equiv = "reimplemented:ENOSYS", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_posix_spawn) },
+        .{ .darwin_symbol = "_posix_spawnp", .linux_equiv = "reimplemented:ENOSYS", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_posix_spawnp) },
+        .{ .darwin_symbol = "_posix_spawnattr_setpgroup", .linux_equiv = "reimplemented:noop", .status = .THIN_SHIM, .address = @intFromPtr(&shim_psattr_setpgroup) },
+        .{ .darwin_symbol = "_posix_spawnattr_getpgroup", .linux_equiv = "reimplemented:0", .status = .THIN_SHIM, .address = @intFromPtr(&shim_psattr_getpgroup) },
+        .{ .darwin_symbol = "_pthread_attr_init", .linux_equiv = "libc:pthread_attr_init(64B guest > 56B glibc)", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_attr_init) },
+        .{ .darwin_symbol = "_pthread_attr_destroy", .linux_equiv = "libc:pthread_attr_destroy", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_attr_destroy) },
+        .{ .darwin_symbol = "_pthread_attr_setdetachstate", .linux_equiv = "libc:pthread_attr_setdetachstate", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_attr_setdetachstate) },
+        .{ .darwin_symbol = "_pthread_attr_getdetachstate", .linux_equiv = "libc:pthread_attr_getdetachstate", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_attr_getdetachstate) },
+        .{ .darwin_symbol = "_pthread_attr_setstacksize", .linux_equiv = "libc:pthread_attr_setstacksize", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_attr_setstacksize) },
+        .{ .darwin_symbol = "_pthread_detach", .linux_equiv = "libc:pthread_detach", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_detach) },
+        .{ .darwin_symbol = "_pthread_setname_np", .linux_equiv = "libc:pthread_setname_np", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_setname_np) },
+        .{ .darwin_symbol = "_pthread_getname_np", .linux_equiv = "libc:pthread_getname_np", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_getname_np) },
+        .{ .darwin_symbol = "_pthread_get_stackaddr_np", .linux_equiv = "libc:pthread_getattr_np(stack base)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_get_stackaddr_np) },
+        .{ .darwin_symbol = "_pthread_get_stacksize_np", .linux_equiv = "libc:pthread_getattr_np(stack size)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_get_stacksize_np) },
         .{ .darwin_symbol = "_close$NOCANCEL", .linux_equiv = "libc:close", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shim_close) },
         .{ .darwin_symbol = "__dyld_image_count", .linux_equiv = "runtime:1", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_dyld_image_count) },
         .{ .darwin_symbol = "__dyld_get_image_header", .linux_equiv = "runtime:main_image", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_dyld_get_image_header) },
@@ -3632,6 +3778,18 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_sigismember", .linux_equiv = "reimplemented:darwin_sigset32", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_sigismember) },
         .{ .darwin_symbol = "_sigaction", .linux_equiv = "linux:sigaction(mapped)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_sigaction) },
         .{ .darwin_symbol = "_sigprocmask", .linux_equiv = "linux:sigprocmask(mapped)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_sigprocmask) },
+        .{ .darwin_symbol = "_pthread_sigmask", .linux_equiv = "linux:pthread_sigmask(mapped)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_pthread_sigmask) },
+        .{ .darwin_symbol = "_setuid", .linux_equiv = "deny:EPERM", .status = .THIN_SHIM, .address = @intFromPtr(&shim_deny_privilege_change) },
+        .{ .darwin_symbol = "_setgid", .linux_equiv = "deny:EPERM", .status = .THIN_SHIM, .address = @intFromPtr(&shim_deny_privilege_change) },
+        .{ .darwin_symbol = "_seteuid", .linux_equiv = "deny:EPERM", .status = .THIN_SHIM, .address = @intFromPtr(&shim_deny_privilege_change) },
+        .{ .darwin_symbol = "_setegid", .linux_equiv = "deny:EPERM", .status = .THIN_SHIM, .address = @intFromPtr(&shim_deny_privilege_change) },
+        .{ .darwin_symbol = "_setreuid", .linux_equiv = "deny:EPERM", .status = .THIN_SHIM, .address = @intFromPtr(&shim_deny_privilege_change) },
+        .{ .darwin_symbol = "_setregid", .linux_equiv = "deny:EPERM", .status = .THIN_SHIM, .address = @intFromPtr(&shim_deny_privilege_change) },
+        .{ .darwin_symbol = "_setgroups", .linux_equiv = "deny:EPERM", .status = .THIN_SHIM, .address = @intFromPtr(&shim_deny_setgroups) },
+        .{ .darwin_symbol = "_sched_yield", .linux_equiv = "libc:sched_yield", .status = .NATIVE_MAPPING, .address = @intFromPtr(&sched_yield) },
+        .{ .darwin_symbol = "_setpgid", .linux_equiv = "libc:setpgid", .status = .NATIVE_MAPPING, .address = @intFromPtr(&setpgid) },
+        .{ .darwin_symbol = "_writev", .linux_equiv = "libc:writev(iovec 16B)", .status = .NATIVE_MAPPING, .address = @intFromPtr(&writev) },
+        .{ .darwin_symbol = "_readv", .linux_equiv = "libc:readv(iovec 16B)", .status = .NATIVE_MAPPING, .address = @intFromPtr(&readv) },
         .{ .darwin_symbol = "_sigaltstack", .linux_equiv = "linux:sigaltstack(mapped)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_sigaltstack) },
         .{ .darwin_symbol = "_kill", .linux_equiv = "libc:kill(mapped_sig)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_kill) },
         .{ .darwin_symbol = "_localeconv", .linux_equiv = "libc:localeconv", .status = .NATIVE_MAPPING, .address = @intFromPtr(&localeconv) },
@@ -3709,6 +3867,7 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "____chkstk_darwin", .linux_equiv = "reimplemented:chkstk_nop", .status = .THIN_SHIM, .address = @intFromPtr(&shim_chkstk_darwin) },
         .{ .darwin_symbol = "_opendir$INODE64", .linux_equiv = "libc:opendir", .status = .THIN_SHIM, .address = @intFromPtr(&fs_shim.shim_opendir) },
         .{ .darwin_symbol = "_readdir$INODE64", .linux_equiv = "libc:readdir->DarwinDirent64", .status = .REIMPLEMENTED, .address = @intFromPtr(&fs_shim.shim_readdir) },
+        .{ .darwin_symbol = "_readdir_r$INODE64", .linux_equiv = "libc:readdir_r(DarwinDirent64)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_readdir_r) },
         .{ .darwin_symbol = "_closedir", .linux_equiv = "libc:closedir", .status = .THIN_SHIM, .address = @intFromPtr(&fs_shim.shim_closedir) },
         .{ .darwin_symbol = "_nl_langinfo", .linux_equiv = "libc:nl_langinfo(CODESET 0->14)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_nl_langinfo) },
         .{ .darwin_symbol = "_atoi", .linux_equiv = "libc:atoi", .status = .NATIVE_MAPPING, .address = @intFromPtr(&atoi) },
