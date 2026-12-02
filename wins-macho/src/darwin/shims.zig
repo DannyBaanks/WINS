@@ -3934,6 +3934,42 @@ pub fn registerTlvImage(init_data: ?[*]const u8, init_size: usize, total_size: u
     return idx + 1;
 }
 
+/// Darwin's __tlv_bootstrap is a tiny assembly helper: LLVM's TLS sequence
+/// keeps caller-saved registers (notably rcx) live across the call, so the
+/// shim must preserve every register except rax.
+export fn tlv_bootstrap_impl(desc: *TlvDescriptor) callconv(.c) ?*anyopaque {
+    return shim_tlv_get_addr(desc);
+}
+
+export fn tlv_bootstrap_preserve() callconv(.naked) void {
+    asm volatile (
+        \\ pushq %%rcx
+        \\ pushq %%rdx
+        \\ pushq %%rsi
+        \\ pushq %%rdi
+        \\ pushq %%r8
+        \\ pushq %%r9
+        \\ pushq %%r10
+        \\ pushq %%r11
+        \\ subq $8, %%rsp
+        \\ callq *%[impl]
+        \\ addq $8, %%rsp
+        \\ popq %%r11
+        \\ popq %%r10
+        \\ popq %%r9
+        \\ popq %%r8
+        \\ popq %%rdi
+        \\ popq %%rsi
+        \\ popq %%rdx
+        \\ popq %%rcx
+        \\ retq
+        :
+        : [impl] "r" (@intFromPtr(&tlv_bootstrap_impl)),
+    );
+}
+
+pub const tlvBootstrapEntry: *const fn (*TlvDescriptor) callconv(.c) ?*anyopaque = @ptrCast(&tlv_bootstrap_preserve);
+
 pub fn shim_tlv_get_addr(desc: *TlvDescriptor) callconv(.c) ?*anyopaque {
     if (shim_log_enabled) {
         std.debug.print("[tlv] get key={d} off=0x{x} desc=0x{x}\n", .{ desc.key, desc.offset, @intFromPtr(desc) });
@@ -5320,7 +5356,7 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_pthread_key_create", .linux_equiv = "libpthread:pthread_key_create(64b)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_key_create) },
         .{ .darwin_symbol = "_pthread_getspecific", .linux_equiv = "libpthread:pthread_getspecific", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_getspecific) },
         .{ .darwin_symbol = "_pthread_setspecific", .linux_equiv = "libpthread:pthread_setspecific", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_setspecific) },
-        .{ .darwin_symbol = "__tlv_bootstrap", .linux_equiv = "reimplemented:macho_tlv", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_tlv_get_addr) },
+        .{ .darwin_symbol = "__tlv_bootstrap", .linux_equiv = "reimplemented:macho_tlv (preserves caller regs)", .status = .REIMPLEMENTED, .address = @intFromPtr(&tlv_bootstrap_preserve) },
         .{ .darwin_symbol = "_environ", .linux_equiv = "data:environ", .status = .NATIVE_MAPPING, .address = @intFromPtr(&environ) },
         .{ .darwin_symbol = "_dup", .linux_equiv = "libc:dup", .status = .NATIVE_MAPPING, .address = @intFromPtr(&dup) },
         .{ .darwin_symbol = "_pipe", .linux_equiv = "libc:pipe", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pipe) },

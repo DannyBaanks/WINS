@@ -59,32 +59,30 @@ the OnceLock/`Parser` bytes and the frame chain) in one command.
   every GOT slot with its symbol name — use it to identify what a stub really
   resolves to.
 
-## Current example: ripgrep's flag map (open)
+## Resolved example: ripgrep's flag map
 
-`rg --version` works; any flag lookup crashes in
-`rg::flags::parse::Parser::find_long`/`find_short` (probe at `%vptr`).
-`evidence/rg_flagmap/run.txt` (llvm) shows:
+`rg` used to crash in `Parser::find_long`/`find_short`; it now works
+(`rg -n`, `--files`, `-c`, `-i`, type filters, exit codes). The chain:
 
-- `Parser::new` lives in `__common` as `OnceLock<Parser>`: state at `P+0`
-  (3 = complete), data at `P+8`.
-- `FlagMap::new` builds the map and `RawTable::with_capacity_in` stores
-  `{ctrl, bucket_mask, growth_left, items}` (see the stores at
-  `+0x10006f8e1` in rg).
-- At the crash the 48 bytes of the map read
-  `{0x16f, heap, heap, 0x16f, heap, 0x16f}`: `ctrl = 0x16f`,
-  `bucket_mask = heap pointer`. `find_long` then indexes `ctrl + (hash & mask)`
-  and faults outside any mapping.
+1. The loader patches Mach-O TLV descriptors to call `shims.shim_tlv_get_addr`
+   directly.
+2. LLVM's Darwin TLS sequence (`leaq desc; callq *(%rdi)`) keeps caller-saved
+   registers live across the `__tlv_bootstrap` call — rustc kept the
+   `FlagMap` sret pointer in `rcx`.
+3. `shim_tlv_get_addr` is a normal Zig function and clobbers `rcx`, so the map
+   was built at a heap address and the closure copied stale stack bytes into
+   `Parser`. `WINS_MACHO_WATCH` plus a guest breakpoint
+   (`WINS_MACHO_BP=0x100093708`, which prints xmm/registers) showed the stale
+   table in the registers before the store.
+4. Fix: TLV descriptors now point at `tlv_bootstrap_preserve`, a `naked` stub
+   that saves rcx/rdx/rsi/rdi/r8-r11, calls the real shim and restores them
+   (only `rax` changes, matching the Darwin helper).
 
-So the bytes that reach the reader are not the bytes the table builder writes.
-Everything upstream was ruled out earlier: argv is contiguous and correct, TLS
-is healthy, and the allocator returns valid buffers.
+This is a general fix for TLS users, not an rg special case.
 
-`WINS_MACHO_WATCH` narrows the moment: the 72 bytes at `P+8` change **once**,
-during the 189-`_malloc` storm of `Parser::new`, and never again. So the value
-is what the initializer stores; the builder code and the probe disagree inside
-the same binary. Two follow-ups already checked: the direction flag is clear at
-the crash (0x10206), and `llvm-objdump --macho --dyld-info` shows the
-`_memset` GOT slot bound to Zig's `compiler_rt.memset` (the loader's own weak
-symbol), not glibc's — it is a byte loop with the C ABI, so it is not the
-clobber source. Next: a write-trap on the `__common` page (mprotect + SIGSEGV +
-single-step) to capture the faulting RIP, or watch the builder's stack sret.
+## Breakpoint helper
+
+`WINS_MACHO_BP=<vmaddr>` patches one guest instruction with `int3` (leaving the
+page writable), dumps gprs/xmm/eflags at the hit and single-steps the original
+instruction before re-arming. `WINS_MACHO_BP_MEM=<rbp-offset>:<len>` adds a
+memory dump relative to rbp. It is a debug aid; it is never armed by default.

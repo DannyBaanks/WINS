@@ -1,6 +1,7 @@
 const std = @import("std");
 const trace = @import("trace.zig");
 const stats = @import("stats.zig");
+const guest_bp = @import("guest_bp.zig");
 const c_uctx = @cImport({
     @cInclude("ucontext.h");
 });
@@ -96,6 +97,8 @@ pub fn handleDarwinSyscallOrCrash(sig: std.os.linux.SIG, info: *const std.posix.
         rdi = @bitCast(uc.uc_mcontext.gregs[REG_RDI]);
         rsi = @bitCast(uc.uc_mcontext.gregs[REG_RSI]);
         rdx = @bitCast(uc.uc_mcontext.gregs[REG_RDX]);
+
+        if (sig == linux.SIG.TRAP and guest_bp.handle(raw)) return;
 
         if (sig == linux.SIG.SYS) {
             // Check Darwin BSD syscall (0x2000000 | num) or Mach trap (0x1000000 | num)
@@ -228,6 +231,7 @@ pub fn installSignalHandlers() void {
     _ = linux.sigaction(linux.SIG.SYS, &act, null);
     _ = linux.sigaction(linux.SIG.ABRT, &act, null);
     _ = linux.sigaction(linux.SIG.STKFLT, &act, null); // stack faults (Go thread TLS)
+    _ = linux.sigaction(linux.SIG.TRAP, &act, null);
 }
 
 // Install seccomp-bpf filter that traps syscalls with nr >= 0x1000000 (Darwin BSD / Mach traps)

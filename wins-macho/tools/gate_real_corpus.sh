@@ -155,6 +155,19 @@ if [ -x "$RG" ]; then
         *"ripgrep 14.1.0"*) ok "rg --version: ripgrep 14.1.0" ;;
         *)                  bad "rg --version: $out" ;;
     esac
+    RG_DIR="$TMP/rgdir"
+    mkdir -p "$RG_DIR"
+    printf 'alpha\nbeta\n' > "$RG_DIR/a.txt"
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$RG" -n alpha "$RG_DIR")"
+    case "$out" in
+        *":1:alpha"*) ok "rg -n search: $(echo "$out" | head -1)" ;;
+        *)            bad "rg -n search: $out" ;;
+    esac
+    if "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$RG" zzz "$RG_DIR" >/dev/null 2>&1; then
+        bad "rg no-match should exit 1"
+    else
+        [ $? -eq 1 ] && ok "rg no-match exits 1" || bad "rg no-match exit code"
+    fi
 else
     bad "rg missing from corpus"
 fi

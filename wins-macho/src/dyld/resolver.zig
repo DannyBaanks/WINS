@@ -356,7 +356,7 @@ pub const DyldContext = struct {
         const count = vars_size / @sizeOf(shims.TlvDescriptor);
         const descs: [*]shims.TlvDescriptor = @ptrFromInt(vars_addr);
         for (0..count) |i| {
-            descs[i].thunk = &shims.shim_tlv_get_addr;
+            descs[i].thunk = shims.tlvBootstrapEntry;
             descs[i].key = tpl_key;
         }
     }

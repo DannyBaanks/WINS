@@ -9,6 +9,7 @@ const signals = @import("signals.zig");
 const stats = @import("stats.zig");
 const evidence = @import("evidence.zig");
 const shims = @import("../darwin/shims.zig");
+const guest_bp = @import("guest_bp.zig");
 
 pub const RunOptions = struct {
     target_path: []const u8,
@@ -111,6 +112,33 @@ pub fn runTarget(allocator: std.mem.Allocator, io: std.Io, opts: RunOptions) !c_
     const entry_addr = mapped.entry_address orelse return error.MissingEntryPoint;
     const entryoff = if (mapped.parsed.main_entry) |me| me.entryoff else 0;
     tracer.record(.ENTRYPOINT_RESOLVED, "entryoff=0x{x} entry_address=0x{x}", .{ entryoff, entry_addr });
+
+    if (std.c.getenv("WINS_MACHO_BP")) |bps| {
+        const spec = std.mem.span(bps);
+        const vmaddr = std.fmt.parseInt(u64, spec, 0) catch 0;
+        if (vmaddr >= mapped.preferred_base_vmaddr) {
+            const actual = mapped.actual_base + @as(usize, @intCast(vmaddr - mapped.preferred_base_vmaddr));
+            guest_bp.arm(actual);
+        }
+        if (std.c.getenv("WINS_MACHO_BP_MEM")) |ms| {
+            const m = std.mem.span(ms);
+            const colon = std.mem.indexOfScalar(u8, m, ':');
+            if (colon) |c| {
+                const off_s = m[0..c];
+                const len_s = m[c + 1 ..];
+                var neg = false;
+                var body = off_s;
+                if (body.len > 0 and body[0] == '-') {
+                    neg = true;
+                    body = body[1..];
+                }
+                const mag = std.fmt.parseInt(i64, body, 0) catch 0;
+                const off = if (neg) -mag else mag;
+                const len = std.fmt.parseInt(usize, len_s, 0) catch 0;
+                guest_bp.setMemDump(off, len);
+            }
+        }
+    }
 
     if (std.c.getenv("WINS_MACHO_WATCH")) |watch| {
         const spec = std.mem.span(watch);
