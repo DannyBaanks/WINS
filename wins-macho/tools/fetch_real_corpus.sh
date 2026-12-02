@@ -40,6 +40,9 @@ BOTTLES=(
     "gettext|0.22.5.sonoma|13492dddf82cad8dcb20d1c6375138a0712ce8e3c25b612256672446175c9727|gettext-0.22.5.sonoma.tar.gz"
     "ncurses|6.5.sonoma|eb22b3753261f99aa36f5d9e1511a0bca5ea70cd645f7068af2ac5514aafd6a7|ncurses-6.5.sonoma.tar.gz"
     "pcre2|10.44.sonoma|c39e89e49f9ab7a8b5ae5efcdd38b27df9003e62a045b336117041da939d3136|pcre2-10.44.sonoma.tar.gz"
+    "libnghttp2|1.65.0.sonoma|523994aa28f56be6c23161889273d48ce9a964acfe3517768c41cf46359e27e8|libnghttp2-1.65.0.sonoma.tar.gz"
+    "rtmpdump|2.6.sonoma.1|89c063d3d0b8bb6d8a63c5cc47a3ace403dee9c99bd3d10e3c1e8efd58ee3bb3|rtmpdump-2.6.sonoma.1.tar.gz"
+    "brotli|1.1.0.monterey|cf6f8a635958840ef85cae1464250454cb37fc15a84e74d3d8e3d16e578c146f|brotli-1.1.0.monterey.tar.gz"
 )
 
 fetch_layer() { # formula digest-hex outfile
@@ -95,6 +98,9 @@ check "$PREFIX/oniguruma/6.9.10/lib/libonig.5.dylib" e898e333cf018142538a787f543
 check "$PREFIX/gettext/0.22.5/lib/libintl.8.dylib" dcaf63ff7ffb4124cb3f692e7f558264805d6a1b9c694b5a442d12132a503ac3
 check "$PREFIX/ncurses/6.5/lib/libncursesw.6.dylib" 105305356e1dfcec28c8b959871c92be661f92f734c709f2ed5b0d6e0ae5eea5
 check "$PREFIX/pcre2/10.44/lib/libpcre2-8.0.dylib" b9646bbfa32b5191320abbe50a5158a61a27ea5eed5b518192a834783f44334a
+check "$PREFIX/libnghttp2/1.65.0/lib/libnghttp2.14.dylib" be1c2f4eed06fc34b0f9cfe98ea08b5938a8fadf36c6364bd30b4a5d955f3f25
+check "$PREFIX/rtmpdump/2.6/lib/librtmp.1.dylib" 537259805d614e63570596ade17ca44a56cf6acd39ea1d5db66274d061e256af
+check "$PREFIX/brotli/1.1.0/lib/libbrotlienc.1.dylib" 57c308302722064d2dbf80a5bb8be3f8bc1a683aa3818ba42b628bbb54323b9d
 
 echo
 echo "corpus ready under $PREFIX"

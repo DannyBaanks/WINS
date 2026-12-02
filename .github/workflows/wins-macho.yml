@@ -24,7 +24,8 @@ jobs:
       - name: Install oracle and fetch tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends sqlite3 curl python3 ca-certificates
+          sudo apt-get install -y --no-install-recommends sqlite3 curl python3 ca-certificates \
+            libssh2-1t64 libldap2 libsasl2-2 libpsl5t64 libgssapi-krb5-2 libidn2-0 libunistring5
 
       - name: Build and unit tests
         working-directory: wins-macho
