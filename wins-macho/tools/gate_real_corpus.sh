@@ -123,7 +123,19 @@ else
     bad "envsubst missing from corpus"
 fi
 
-# 9. wget: OpenSSL mapped to the host libssl + full libc import graph.
+# 9. curl: OpenSSL/CF/Security import graph (SecureTransport is stubbed).
+CURL="$CORPUS/curl/8.8.0/bin/curl"
+if [ -x "$CURL" ]; then
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$CURL" --version)"
+    case "$out" in
+        *"curl 8.8.0"*) ok "curl --version: curl 8.8.0" ;;
+        *)              bad "curl --version: $out" ;;
+    esac
+else
+    bad "curl missing from corpus"
+fi
+
+# 10. wget: OpenSSL mapped to the host libssl + full libc import graph.
 WGET="$CORPUS/wget/1.24.5/bin/wget"
 if [ -x "$WGET" ]; then
     out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$WGET" --version)"
@@ -147,7 +159,7 @@ else
     bad "rg missing from corpus"
 fi
 
-# 10. wget end-to-end: fetch a file from a local HTTP server (sockets +
+# 11. wget end-to-end: fetch a file from a local HTTP server (sockets +
 # getaddrinfo + Darwin addrinfo layout).
 if [ -x "$WGET" ] && command -v python3 >/dev/null; then
     PORT=$((18000 + ($$ % 1000)))
@@ -157,9 +169,14 @@ if [ -x "$WGET" ] && command -v python3 >/dev/null; then
     SRV=$!
     for _ in $(seq 1 50); do (exec 3<>/dev/tcp/127.0.0.1/$PORT) 2>/dev/null && break; sleep 0.1; done
     body="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$WGET" -qO- "http://127.0.0.1:$PORT/probe.txt" 2>/dev/null)"
+    cbody=""
+    if [ -x "$CURL" ]; then
+        cbody="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$CURL" -s --max-time 8 "http://127.0.0.1:$PORT/probe.txt" 2>/dev/null)"
+    fi
     kill "$SRV" 2>/dev/null || true
     wait "$SRV" 2>/dev/null || true
     [ "$body" = "wins-macho-http-ok" ] && ok "wget HTTP GET (local server)" || bad "wget HTTP GET: $body"
+    [ "$cbody" = "wins-macho-http-ok" ] && ok "curl HTTP GET (local server)" || bad "curl HTTP GET: $cbody"
 fi
 
 # 12. tree: directory listing and --version both exit 0.

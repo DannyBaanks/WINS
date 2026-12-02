@@ -1,0 +1,7 @@
+# curl https end-to-end (raw)
+# date: 2026-12-02T03:31:46-06:00
+# target: 6eea133a80bc63140f55af372c400bf3e8512b3a194903a0533e8f56a291d110 curl/8.8.0/bin/curl
+# cmd: wins_macho --lib-dir zig-out/real-corpus/lib curl -s https://example.com
+# bytes: 576
+
+<!doctype html><html lang=en><head><meta charset=utf-8><link rel=icon href=data:,><meta name=viewport content="width=device-width,initial-scale=1"><title>Example Domain</title><style>html{color-scheme:light dark;background:light-dark(#eee,#222)}body{font:16px/1.6 system-ui,sans-serif;max-width:26em;margin:auto;padding:25vh 2em 2em;text-align:center}</style></head><body><p>This domain is for use in

@@ -10,6 +10,19 @@ pub const CFTypeID = enum(usize) {
     string = 1,
     array = 2,
     boolean = 3,
+    data = 4,
+    dictionary = 5,
+};
+
+const CFData = struct {
+    obj: Object,
+    bytes: []u8,
+};
+
+const CFDictionary = struct {
+    obj: Object,
+    keys: std.ArrayListUnmanaged(*anyopaque) = .empty,
+    values: std.ArrayListUnmanaged(*anyopaque) = .empty,
 };
 
 const CFBoolean = struct {
@@ -131,6 +144,19 @@ pub fn release(p: ?*anyopaque) void {
             std.heap.c_allocator.destroy(a);
         },
         .boolean => {},
+        .data => {
+            const d: *CFData = @ptrCast(@alignCast(o));
+            std.heap.c_allocator.free(d.bytes);
+            std.heap.c_allocator.destroy(d);
+        },
+        .dictionary => {
+            const d: *CFDictionary = @ptrCast(@alignCast(o));
+            for (d.keys.items) |k| release(k);
+            for (d.values.items) |v| release(v);
+            d.keys.deinit(std.heap.c_allocator);
+            d.values.deinit(std.heap.c_allocator);
+            std.heap.c_allocator.destroy(d);
+        },
     }
 }
 
@@ -188,3 +214,125 @@ pub fn ensureInit() void {
     if (kCFBooleanTrueValue == null) kCFBooleanTrueValue = createBoolean(true);
     if (kCFBooleanFalseValue == null) kCFBooleanFalseValue = createBoolean(false);
 }
+
+
+// ---- CFString ----
+pub fn stringCreateWithCString(cstr: [*:0]const u8, encoding: u32) ?*anyopaque {
+    if (encoding != 0x08000100) return null; // UTF-8 only
+    return @ptrCast(CFString.create(std.mem.span(cstr)));
+}
+
+pub fn stringGetLength(p: ?*anyopaque) c_long {
+    const s = asString(p) orelse return 0;
+    return @intCast(s.utf8.len);
+}
+
+pub fn stringGetCStringPtr(p: ?*anyopaque) ?[*:0]const u8 {
+    const s = asString(p) orelse return null;
+    // CFString stores UTF-8 with a NUL sentinel byte we keep one past the slice.
+    return @ptrCast(s.utf8.ptr);
+}
+
+pub fn stringCompare(a: ?*anyopaque, b: ?*anyopaque) c_int {
+    const sa = asString(a) orelse return -1;
+    const sb = asString(b) orelse return 1;
+    return switch (std.mem.order(u8, sa.utf8, sb.utf8)) {
+        .lt => -1,
+        .eq => 0,
+        .gt => 1,
+    };
+}
+
+// ---- CFArray ----
+pub fn arrayCreate(values: ?[*]const ?*anyopaque, count: usize) ?*anyopaque {
+    const a = CFArray.create() orelse return null;
+    if (values) |v| {
+        var i: usize = 0;
+        while (i < count) : (i += 1) {
+            if (v[i]) |item| {
+                _ = retain(item);
+                a.append(item);
+            }
+        }
+    }
+    return @ptrCast(a);
+}
+
+pub fn arrayCreateMutable() ?*anyopaque {
+    return @ptrCast(CFArray.create());
+}
+
+pub fn arrayAppendValue(p: ?*anyopaque, value: ?*anyopaque) void {
+    const a = asArray(p) orelse return;
+    const v = value orelse return;
+    _ = retain(v);
+    a.append(v);
+}
+
+// ---- CFData ----
+pub fn dataCreate(bytes: ?[*]const u8, len: usize) ?*anyopaque {
+    if (bytes == null and len != 0) return null;
+    const d = std.heap.c_allocator.create(CFData) catch return null;
+    const copy = std.heap.c_allocator.alloc(u8, len) catch {
+        std.heap.c_allocator.destroy(d);
+        return null;
+    };
+    if (bytes) |b| @memcpy(copy, b[0..len]);
+    d.* = .{ .obj = .{ .type_id = .data, .refs = 1 }, .bytes = copy };
+    return @ptrCast(d);
+}
+
+pub fn dataGetBytePtr(p: ?*anyopaque) ?[*]const u8 {
+    const o = asObject(p) orelse return null;
+    if (o.type_id != .data) return null;
+    const d: *CFData = @ptrCast(@alignCast(o));
+    return d.bytes.ptr;
+}
+
+pub fn dataGetLength(p: ?*anyopaque) c_long {
+    const o = asObject(p) orelse return 0;
+    if (o.type_id != .data) return 0;
+    const d: *CFData = @ptrCast(@alignCast(o));
+    return @intCast(d.bytes.len);
+}
+
+// ---- CFDictionary ----
+fn dictCreate(keys: ?[*]const ?*anyopaque, values: ?[*]const ?*anyopaque, count: usize) ?*anyopaque {
+    const d = std.heap.c_allocator.create(CFDictionary) catch return null;
+    d.* = .{ .obj = .{ .type_id = .dictionary, .refs = 1 } };
+    var i: usize = 0;
+    while (i < count) : (i += 1) {
+        const k = (keys orelse break)[i] orelse continue;
+        const v = (values orelse break)[i] orelse continue;
+        _ = retain(k);
+        _ = retain(v);
+        d.keys.append(std.heap.c_allocator, k) catch {};
+        d.values.append(std.heap.c_allocator, v) catch {};
+    }
+    return @ptrCast(d);
+}
+
+pub fn dictionaryCreate(keys: ?[*]const ?*anyopaque, values: ?[*]const ?*anyopaque, count: usize) ?*anyopaque {
+    return dictCreate(keys, values, count);
+}
+
+pub fn dictionaryGetTypeID() usize {
+    return @intFromEnum(CFTypeID.dictionary);
+}
+
+pub fn dictionaryGetValue(p: ?*anyopaque, key: ?*anyopaque) ?*anyopaque {
+    const o = asObject(p) orelse return null;
+    if (o.type_id != .dictionary) return null;
+    const d: *CFDictionary = @ptrCast(@alignCast(o));
+    const k = asString(key) orelse return null;
+    for (d.keys.items, 0..) |dk, i| {
+        const sk = asString(dk) orelse continue;
+        if (std.mem.eql(u8, sk.utf8, k.utf8)) return d.values.items[i];
+    }
+    return null;
+}
+
+// Dummy callback tables: the functions are never invoked by this implementation.
+pub var kCFTypeArrayCallBacksValue: u64 = 0;
+pub var kCFTypeDictionaryValueCallBacksValue: u64 = 0;
+pub var kCFCopyStringDictionaryKeyCallBacksValue: u64 = 0;
