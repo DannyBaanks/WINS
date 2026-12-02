@@ -8,6 +8,7 @@ pub const ParseError = error{
     Unsupported32Bit,
     FatBinaryUnsupported,
     IncompatibleArchitecture,
+    Arm64InspectOnly,
     InvalidCmdSize,
     CommandCountMismatch,
     IntegerOverflow,
@@ -78,7 +79,7 @@ fn readCStringInRange(slice: []const u8, offset: u32) ParseError![]const u8 {
     return tail[0..nul];
 }
 
-pub fn extractThinSlice(data: []const u8) ParseError![]const u8 {
+pub fn extractThinSlice(data: []const u8, allow_any_arch: bool) ParseError![]const u8 {
     if (data.len < 4) return error.TruncatedFile;
     const magic_le = std.mem.readInt(u32, data[0..4], .little);
     const magic_be = std.mem.readInt(u32, data[0..4], .big);
@@ -91,17 +92,19 @@ pub fn extractThinSlice(data: []const u8) ParseError![]const u8 {
         if (archs_end > data.len) return error.OutOfBounds;
 
         var i: usize = 0;
+        var first_any: ?[]const u8 = null;
         while (i < nfat) : (i += 1) {
             const off = @sizeOf(types.FatHeader) + i * @sizeOf(types.FatArch);
             const cputype = std.mem.readInt(i32, data[off..][0..4], .big);
             const slice_off = std.mem.readInt(u32, data[off + 8 ..][0..4], .big);
             const slice_size = std.mem.readInt(u32, data[off + 12 ..][0..4], .big);
-            if (cputype == types.CPU_TYPE_X86_64) {
-                const end = std.math.add(usize, slice_off, slice_size) catch return error.IntegerOverflow;
-                if (end > data.len) return error.OutOfBounds;
-                return data[slice_off..end];
-            }
+            const end = std.math.add(usize, slice_off, slice_size) catch return error.IntegerOverflow;
+            if (end > data.len) return error.OutOfBounds;
+            const slice = data[slice_off..end];
+            if (cputype == types.CPU_TYPE_X86_64) return slice;
+            if (allow_any_arch and first_any == null) first_any = slice;
         }
+        if (first_any) |slice| return slice;
         return error.IncompatibleArchitecture;
     }
     return data;
@@ -116,7 +119,7 @@ pub fn parseInspect(allocator: std.mem.Allocator, data: []const u8) ParseError!P
 }
 
 fn parseWithOptions(allocator: std.mem.Allocator, raw_input: []const u8, allow_any_arch: bool) ParseError!ParsedMachO {
-    const data = try extractThinSlice(raw_input);
+    const data = try extractThinSlice(raw_input, allow_any_arch);
     if (data.len < 4) return error.TruncatedFile;
     const magic_le = std.mem.readInt(u32, data[0..4], .little);
 
@@ -134,6 +137,7 @@ fn parseWithOptions(allocator: std.mem.Allocator, raw_input: []const u8, allow_a
     const header = try readStruct(types.MachHeader64, data, 0);
 
     if (!allow_any_arch and header.cputype != types.CPU_TYPE_X86_64) {
+        if (header.cputype == types.CPU_TYPE_ARM64) return error.Arm64InspectOnly;
         return error.IncompatibleArchitecture;
     }
 

@@ -432,7 +432,24 @@ if [ -x "$GITC" ]; then
     fi
 fi
 
-# 22. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
+# 22. arm64 is inspect-only: parse/report, never execute.
+if command -v zig >/dev/null 2>&1; then
+    printf 'int main(void){return 0;}' > "$TMP/arm64.c"
+    if zig cc -target aarch64-macos-none -o "$TMP/arm64" "$TMP/arm64.c" 2>/dev/null; then
+        out="$("$LOADER" --inspect-only --no-evidence "$TMP/arm64" 2>&1)"
+        case "$out" in
+            *"inspect: arch=arm64"*) ok "arm64 inspect: $(echo "$out" | head -1)" ;;
+            *)                       bad "arm64 inspect: $out" ;;
+        esac
+        if "$LOADER" --quiet --no-evidence "$TMP/arm64" >/dev/null 2>&1; then
+            bad "arm64 execution should be refused"
+        else
+            ok "arm64 execution refused (inspect-only)"
+        fi
+    fi
+fi
+
+# 23. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
 if [ -n "$ORACLE" ]; then
     line="$(./zig-out/bin/wins_macho_diff --loader ./zig-out/bin/wins_macho --macho "$SQLITE3" \
         --oracle "$ORACLE" --mode sql --iterations 100 --seed 20261201 :memory: 2>&1 | tail -1)"

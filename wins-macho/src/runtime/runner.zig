@@ -1,5 +1,6 @@
 const std = @import("std");
 const parser = @import("../macho/parser.zig");
+const types = @import("../macho/types.zig");
 const mapper = @import("../loader/mapper.zig");
 const entry = @import("../loader/entry.zig");
 const resolver = @import("../dyld/resolver.zig");
@@ -14,6 +15,7 @@ pub const RunOptions = struct {
     target_args: []const []const u8,
     run_id: []const u8,
     inspect_only: bool = false,
+    quiet: bool = false,
     write_evidence: bool = true,
     lib_dirs: []const []const u8 = &.{},
     stats: bool = false,
@@ -104,7 +106,7 @@ pub fn runTarget(allocator: std.mem.Allocator, io: std.Io, opts: RunOptions) !c_
     else
         try parser.parse(allocator, raw);
     const mapped = try mapper.mapImage(allocator, opts.target_path, parsed);
-    tracer.record(.IMAGE_MAPPED, "base=0x{x} slide={d} segs={d}", .{ mapped.actual_base, mapped.slide, mapped.mappings.len });
+    tracer.record(.IMAGE_MAPPED, "arch={s} base=0x{x} slide={d} segs={d}", .{ types.archName(parsed.header.cputype, @bitCast(parsed.header.cpusubtype)), mapped.actual_base, mapped.slide, mapped.mappings.len });
 
     const entry_addr = mapped.entry_address orelse return error.MissingEntryPoint;
     const entryoff = if (mapped.parsed.main_entry) |me| me.entryoff else 0;
@@ -133,6 +135,26 @@ pub fn runTarget(allocator: std.mem.Allocator, io: std.Io, opts: RunOptions) !c_
             n += 1;
         }
         signals.registerImageRanges(ranges[0..n]);
+    }
+
+    if (opts.inspect_only) {
+        const entry_addr_for_report = mapped.entry_address orelse 0;
+        if (!opts.quiet) {
+            std.debug.print("inspect: arch={s} cputype=0x{x} segments={d} dylibs={d} entry=0x{x}\n", .{
+                types.archName(parsed.header.cputype, @bitCast(parsed.header.cpusubtype)),
+                parsed.header.cputype,
+                parsed.segments.len,
+                parsed.dylibs.len,
+                entry_addr_for_report,
+            });
+        }
+        if (parsed.header.cputype != types.CPU_TYPE_X86_64) {
+            // Another ABI: report the graph but do not write pointers.
+            if (opts.write_evidence) {
+                evidence.writeRunEvidence(allocator, evidence_dir, opts.target_path, raw, &dyld, &tracer, 0, false);
+            }
+            return 0;
+        }
     }
 
     dyld.applyFixupsAndBind() catch |err| {

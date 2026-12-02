@@ -279,3 +279,14 @@ comptime {
     std.debug.assert(@sizeOf(SymtabCommand) == 24);
     std.debug.assert(@sizeOf(Nlist64) == 16);
 }
+
+pub fn archName(cputype: i32, cpusubtype: u32) []const u8 {
+    if (cputype == CPU_TYPE_X86_64) return "x86_64";
+    if (cputype == CPU_TYPE_ARM64) {
+        if ((cpusubtype & 0xFF) == 2) return "arm64e";
+        return "arm64";
+    }
+    if (cputype == CPU_TYPE_X86) return "i386";
+    if (cputype == CPU_TYPE_ARM) return "arm";
+    return "unknown";
+}

@@ -50,15 +50,20 @@ pub fn main(init: std.process.Init) !void {
         .target_args = target_args,
         .run_id = run_id,
         .inspect_only = inspect_only,
+        .quiet = quiet,
         .write_evidence = write_evidence,
         .lib_dirs = lib_dirs.items,
         .stats = want_stats,
     }) catch |err| {
+        if (err == error.Arm64InspectOnly) {
+            std.debug.print("wins_macho: arm64 target: execution is not supported; use --inspect-only\n", .{});
+            std.process.exit(1);
+        }
         std.debug.print("wins_macho failed: {s}\n", .{@errorName(err)});
         std.process.exit(1);
     };
 
-    if (!quiet) {
+    if (!quiet and !inspect_only) {
         std.debug.print("wins_macho: target exited with code {d}\n", .{rc});
     }
     std.process.exit(@intCast(@as(u8, @truncate(@as(u32, @bitCast(rc))))));

@@ -41,10 +41,16 @@ test "adversarial: invalid magic, 32-bit, endian, fat" {
     try std.testing.expectError(error.FatBinaryUnsupported, parser.parse(gpa, &fat));
 }
 
-test "adversarial: incompatible architecture (arm64)" {
+test "adversarial: arm64 execution is inspect-only" {
     const gpa = std.testing.allocator;
     const arm64 = makeHeader(types.MH_MAGIC_64, types.CPU_TYPE_ARM64, 0, 0);
-    try std.testing.expectError(error.IncompatibleArchitecture, parser.parse(gpa, &arm64));
+    try std.testing.expectError(error.Arm64InspectOnly, parser.parse(gpa, &arm64));
+
+    var parsed = try parser.parseInspect(gpa, &arm64);
+    defer parsed.deinit();
+    try std.testing.expectEqual(types.CPU_TYPE_ARM64, parsed.header.cputype);
+    try std.testing.expectEqualStrings("arm64", types.archName(parsed.header.cputype, @bitCast(parsed.header.cpusubtype)));
+    try std.testing.expectEqualStrings("arm64e", types.archName(types.CPU_TYPE_ARM64, 2));
 }
 
 test "adversarial: sizeofcmds integer overflow and out of bounds" {
@@ -161,6 +167,25 @@ test "universal binary: selects x86_64 slice and rejects arm64-only" {
     // Now change Arch 1 to ARM64 as well -> must fail with IncompatibleArchitecture
     std.mem.writeInt(i32, buf[28..32], types.CPU_TYPE_ARM64, .big);
     try std.testing.expectError(error.IncompatibleArchitecture, parser.parse(gpa, &buf));
+}
+
+test "inspect: arm64-only universal selects an arm64 slice" {
+    const gpa = std.testing.allocator;
+    var buf: [80]u8 = .{0} ** 80;
+    std.mem.writeInt(u32, buf[0..4], types.FAT_MAGIC, .big);
+    std.mem.writeInt(u32, buf[4..8], 1, .big);
+    std.mem.writeInt(i32, buf[8..12], types.CPU_TYPE_ARM64, .big);
+    std.mem.writeInt(u32, buf[16..20], 48, .big);
+    std.mem.writeInt(u32, buf[20..24], 32, .big);
+    const arm_hdr = makeHeader(types.MH_MAGIC_64, types.CPU_TYPE_ARM64, 0, 0);
+    @memcpy(buf[48..80], &arm_hdr);
+
+    // Execution path cannot select an arm64 slice.
+    try std.testing.expectError(error.IncompatibleArchitecture, parser.parse(gpa, &buf));
+
+    var parsed = try parser.parseInspect(gpa, &buf);
+    defer parsed.deinit();
+    try std.testing.expectEqual(types.CPU_TYPE_ARM64, parsed.header.cputype);
 }
 
 test "chained fixups: parses imports and segment page starts" {
