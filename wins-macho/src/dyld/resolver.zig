@@ -219,6 +219,34 @@ pub const DyldContext = struct {
         }
     }
 
+    /// Runtime dlopen: load one Mach-O image in its own context (deps included)
+    /// and bind it. The returned context is leaked on purpose: dlclose is not
+    /// implemented yet, and unmapping images other code may still reference is
+    /// worse than leaking.
+    pub fn openRuntimeLibrary(
+        allocator: std.mem.Allocator,
+        io: std.Io,
+        path: []const u8,
+        lib_dirs: []const []const u8,
+    ) !*DyldContext {
+        const ctx = try allocator.create(DyldContext);
+        errdefer allocator.destroy(ctx);
+        ctx.* = DyldContext.init(allocator, io, path);
+        ctx.lib_dirs = lib_dirs;
+        const raw = try ctx.readFileAlloc(path);
+        errdefer allocator.free(raw);
+        const parsed = try parser.parse(allocator, raw);
+        const mapped = try mapper.mapImage(allocator, path, parsed);
+        try ctx.loadGraph(mapped);
+        try ctx.applyFixupsAndBind();
+        ctx.runInitializers(0, null, null, null);
+        return ctx;
+    }
+
+    pub fn runtimeSymbol(ctx: *DyldContext, symbol: []const u8) ?usize {
+        return ctx.lookupInImageExports(0, symbol, 0);
+    }
+
     fn lookupInImageExports(self: *const DyldContext, img_idx: usize, symbol: []const u8, depth: usize) ?usize {
         if (depth >= 16) return null;
         const img = &self.images.items[img_idx];

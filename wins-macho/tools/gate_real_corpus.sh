@@ -185,7 +185,56 @@ fi
 ./zig-out/bin/wins_macho --quiet --no-evidence "$TREE" --version >/dev/null 2>&1 &&
     ok "tree --version" || bad "tree --version"
 
-# 13. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
+# 13. dlopen: runtime-load a freshly built Mach-O dylib and a real bottle dylib.
+DL="$TMP/dl"
+mkdir -p "$DL"
+printf 'int probe_add(int a,int b){return a+b;}\n' > "$DL/libprobe.c"
+cat > "$DL/host_int.c" <<'CEOF'
+#include <stdio.h>
+#include <dlfcn.h>
+int main(int argc, char **argv) {
+    if (argc < 3) return 1;
+    void *h = dlopen(argv[1], RTLD_NOW);
+    if (!h) { printf("dlopen failed\n"); return 2; }
+    int (*f)(int, int) = (int (*)(int, int))dlsym(h, argv[2]);
+    if (!f) { printf("dlsym failed\n"); return 3; }
+    printf("probe_add=%d\n", f(2, 3));
+    return 0;
+}
+CEOF
+cat > "$DL/host_str.c" <<'CEOF'
+#include <stdio.h>
+#include <dlfcn.h>
+int main(int argc, char **argv) {
+    if (argc < 3) return 1;
+    void *h = dlopen(argv[1], RTLD_NOW);
+    if (!h) { printf("dlopen failed\n"); return 2; }
+    const char *(*f)(void) = (const char *(*)(void))dlsym(h, argv[2]);
+    if (!f) { printf("dlsym failed\n"); return 3; }
+    printf("%s\n", f());
+    return 0;
+}
+CEOF
+if command -v zig >/dev/null; then
+    zig cc -target x86_64-macos-none -dynamiclib -o "$DL/libprobe.dylib" "$DL/libprobe.c" 2>/dev/null
+    zig cc -target x86_64-macos-none -o "$DL/host_int" "$DL/host_int.c" 2>/dev/null
+    zig cc -target x86_64-macos-none -o "$DL/host_str" "$DL/host_str.c" 2>/dev/null
+    if [ -x "$DL/host_int" ] && [ -f "$DL/libprobe.dylib" ]; then
+        out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$DL/host_int" "$DL/libprobe.dylib" probe_add)"
+        [ "$out" = "probe_add=5" ] && ok "dlopen: fresh Mach-O dylib -> dlsym -> call" || bad "dlopen probe: $out"
+        ONIG="$CORPUS/oniguruma/6.9.10/lib/libonig.5.dylib"
+        if [ -f "$ONIG" ] && [ -x "$DL/host_str" ]; then
+            out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$DL/host_str" "$ONIG" onig_version)"
+            [ "$out" = "6.9.10" ] && ok "dlopen: bottle libonig onig_version=6.9.10" || bad "dlopen libonig: $out"
+        fi
+    else
+        bad "dlopen: could not build Mach-O probes"
+    fi
+else
+    echo "SKIP  dlopen (no zig cc)"
+fi
+
+# 14. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
 if [ -n "$ORACLE" ]; then
     line="$(./zig-out/bin/wins_macho_diff --loader ./zig-out/bin/wins_macho --macho "$SQLITE3" \
         --oracle "$ORACLE" --mode sql --iterations 100 --seed 20261201 :memory: 2>&1 | tail -1)"

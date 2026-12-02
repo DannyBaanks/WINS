@@ -272,6 +272,18 @@ extern "c" fn wait4(pid: c_int, status: ?*c_int, options: c_int, usage: ?*anyopa
 extern "c" fn pthread_attr_getstacksize(attr: *anyopaque, out: *usize) c_int;
 extern "c" fn pthread_cond_timedwait(cond: *anyopaque, mutex: *anyopaque, abstime: *const anyopaque) c_int;
 extern "c" fn pthread_kill(th: usize, sig: c_int) c_int;
+extern "c" fn clock_getres(clk: c_int, ts: *anyopaque) c_int;
+extern "c" fn pthread_attr_setguardsize(attr: *anyopaque, size: usize) c_int;
+extern "c" fn pthread_attr_getguardsize(attr: *anyopaque, out: *usize) c_int;
+extern "c" fn getdents64(fd: c_int, dirp: ?*anyopaque, count: usize) isize;
+extern "c" fn fchmodat(dirfd: c_int, path: [*:0]const u8, mode: c_uint, flags: c_int) c_int;
+extern "c" fn linkat(olddirfd: c_int, oldpath: [*:0]const u8, newdirfd: c_int, newpath: [*:0]const u8, flags: c_int) c_int;
+extern "c" fn mkdirat(dirfd: c_int, path: [*:0]const u8, mode: c_uint) c_int;
+extern "c" fn renameat(olddirfd: c_int, oldpath: [*:0]const u8, newdirfd: c_int, newpath: [*:0]const u8) c_int;
+extern "c" fn symlinkat(target: [*:0]const u8, newdirfd: c_int, linkpath: [*:0]const u8) c_int;
+extern "c" fn fchownat(dirfd: c_int, path: [*:0]const u8, owner: u32, group: u32, flags: c_int) c_int;
+extern "c" fn preadv(fd: c_int, iov: ?*const anyopaque, iovcnt: c_int, offset: i64) isize;
+extern "c" fn pwritev(fd: c_int, iov: ?*const anyopaque, iovcnt: c_int, offset: i64) isize;
 extern "c" fn regcomp(preg: *anyopaque, pattern: [*:0]const u8, cflags: c_int) c_int;
 extern "c" fn regexec(preg: *const anyopaque, string: [*:0]const u8, nmatch: usize, pmatch: ?*anyopaque, eflags: c_int) c_int;
 extern "c" fn regfree(preg: *anyopaque) void;
@@ -1409,6 +1421,20 @@ fn shim_dyld_get_image_name(idx: u32) callconv(.c) ?[*:0]const u8 {
     return main_image_name_z;
 }
 
+fn shim_dyld_header_containing_address(addr: ?*const anyopaque) callconv(.c) ?*anyopaque {
+    record("__dyld_get_image_header_containing_address");
+    const a = addr orelse return null;
+    if (main_image_base != 0 and @intFromPtr(a) >= main_image_base) return @ptrFromInt(main_image_base);
+    return null;
+}
+
+fn shim_dyld_image_path_containing_address(addr: ?*const anyopaque) callconv(.c) ?[*:0]const u8 {
+    record("__dyld_image_path_containing_address");
+    const a = addr orelse return null;
+    if (main_image_base != 0 and @intFromPtr(a) >= main_image_base) return main_image_name_z;
+    return null;
+}
+
 fn shim_dyld_get_image_vmaddr_slide(idx: u32) callconv(.c) isize {
     record("__dyld_get_image_vmaddr_slide");
     if (idx != 0) return 0;
@@ -2172,10 +2198,89 @@ fn shim_xpc_date_null() callconv(.c) ?*anyopaque {
     record("_xpc_date_create_from_current");
     return null;
 }
+fn shim_fcopyfile(_: c_int, _: c_int, _: ?*anyopaque, _: u32) callconv(.c) c_int {
+    record("_fcopyfile");
+    __errno_location().* = 38;
+    return -1;
+}
+
+fn shim_ulock_wait2(_: u32, _: ?*anyopaque, _: u64, _: u64, _: u64) callconv(.c) c_int {
+    record("___ulock_wait2");
+    __errno_location().* = 38;
+    return -1;
+}
+fn shim_ulock_wake(_: u32, _: ?*anyopaque, _: u64) callconv(.c) c_int {
+    record("___ulock_wake");
+    __errno_location().* = 38;
+    return -1;
+}
+
+fn shim_mkdirat(dirfd_in: c_int, path: [*:0]const u8, mode: c_uint) callconv(.c) c_int {
+    record("_mkdirat");
+    const d: c_int = if (dirfd_in == -2) -100 else dirfd_in;
+    return mkdirat(d, path, mode);
+}
+fn shim_renameat(od: c_int, op: [*:0]const u8, nd: c_int, np: [*:0]const u8) callconv(.c) c_int {
+    record("_renameat");
+    const lod: c_int = if (od == -2) -100 else od;
+    const lnd: c_int = if (nd == -2) -100 else nd;
+    return renameat(lod, op, lnd, np);
+}
+fn shim_symlinkat(target: [*:0]const u8, newdirfd: c_int, linkpath: [*:0]const u8) callconv(.c) c_int {
+    record("_symlinkat");
+    const d: c_int = if (newdirfd == -2) -100 else newdirfd;
+    return symlinkat(target, d, linkpath);
+}
+fn shim_fchownat(dirfd_in: c_int, path: [*:0]const u8, owner: u32, group: u32, darwin_flags: c_int) callconv(.c) c_int {
+    record("_fchownat");
+    const d: c_int = if (dirfd_in == -2) -100 else dirfd_in;
+    return fchownat(d, path, owner, group, darwinAtFlagsToLinux(darwin_flags));
+}
+
+fn shim_linkat(od: c_int, op: [*:0]const u8, nd: c_int, np: [*:0]const u8, darwin_flags: c_int) callconv(.c) c_int {
+    record("_linkat");
+    var lx: c_int = darwin_flags & ~@as(c_int, 0x40);
+    if ((darwin_flags & 0x40) != 0) lx |= 0x400; // AT_SYMLINK_FOLLOW
+    const lod: c_int = if (od == -2) -100 else od;
+    const lnd: c_int = if (nd == -2) -100 else nd;
+    return linkat(lod, op, lnd, np, lx);
+}
+
+fn shim_fchmodat(dirfd_in: c_int, path: [*:0]const u8, mode: c_uint, darwin_flags: c_int) callconv(.c) c_int {
+    record("_fchmodat");
+    const lx_dirfd: c_int = if (dirfd_in == -2) -100 else dirfd_in;
+    return fchmodat(lx_dirfd, path, mode, darwinAtFlagsToLinux(darwin_flags));
+}
+
+fn shim_getdirentries64(fd: c_int, buf: ?*anyopaque, nbytes: usize, basep: ?*i64) callconv(.c) isize {
+    record("__getdirentries64");
+    _ = fd;
+    _ = buf;
+    _ = nbytes;
+    if (basep) |b| b.* = 0;
+    __errno_location().* = 38; // ENOSYS: Linux dirent layout differs
+    return -1;
+}
+
 fn shim_deny_syscall_generic() callconv(.c) c_int {
     record("_deny_syscall");
     __errno_location().* = 38; // ENOSYS
     return -1;
+}
+
+fn shim_availability_version_check() callconv(.c) c_int {
+    record("__availability_version_check");
+    return 1; // report "available" without pretending to know the OS version
+}
+
+fn shim_pthread_threadid_np(th: usize, out: *u64) callconv(.c) c_int {
+    record("_pthread_threadid_np");
+    if (th == 0 or th == pthread_self()) {
+        out.* = @intCast(std.os.linux.gettid());
+    } else {
+        out.* = 0; // other threads: not exposed by glibc
+    }
+    return 0;
 }
 
 fn shim_pthread_sigmask(how: c_int, dset: ?*const u32, doset: ?*u32) callconv(.c) c_int {
@@ -2694,12 +2799,16 @@ fn shim_memset_chk(dst: *anyopaque, c: c_int, len: usize, dstlen: usize) callcon
     return memset(dst, c, len);
 }
 
+pub var rt_dlopen_hook: ?*const fn ([*:0]const u8) callconv(.c) ?*anyopaque = null;
+pub var rt_dlsym_hook: ?*const fn (?*anyopaque, [*:0]const u8) callconv(.c) ?*anyopaque = null;
+
 fn shim_dlopen(path: ?[*:0]const u8, mode: c_int) callconv(.c) ?*anyopaque {
     _ = mode;
     record("_dlopen");
     if (path == null) return @ptrFromInt(0xDEAD0001);
     const p = std.mem.span(path.?);
     if (isDarwinSystemDylib(p)) return @ptrFromInt(0xDEAD0002);
+    if (rt_dlopen_hook) |h| return h(path.?);
     return null;
 }
 
@@ -4187,8 +4296,18 @@ fn shim_nl_langinfo(item: c_int) callconv(.c) [*:0]u8 {
 }
 
 fn shim_dlsym(handle: ?*anyopaque, symbol: [*:0]const u8) callconv(.c) ?*anyopaque {
-    _ = handle;
     record("_dlsym");
+    // A real Mach-O handle from our runtime loader (not a system sentinel and
+    // not RTLD_DEFAULT=-2 / RTLD_NEXT=-1).
+    if (handle) |h| {
+        const raw = @intFromPtr(h);
+        if (raw != 0xDEAD0001 and raw != 0xDEAD0002 and raw != @as(usize, @bitCast(@as(isize, -1))) and raw != @as(usize, @bitCast(@as(isize, -2)))) {
+            if (rt_dlsym_hook) |hook| {
+                if (hook(handle, symbol)) |addr| return addr;
+                return null;
+            }
+        }
+    }
     const s = std.mem.span(symbol);
     // dlsym takes symbol without leading '_', whereas Mach-O shims have leading '_'
     var buf: [256]u8 = undefined;
@@ -4245,6 +4364,7 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "___stderrp", .linux_equiv = "data:fdopen(2)", .status = .THIN_SHIM, .address = @intFromPtr(&darwin_stderrp) },
         .{ .darwin_symbol = "___stdinp", .linux_equiv = "data:fdopen(0)", .status = .THIN_SHIM, .address = @intFromPtr(&darwin_stdinp) },
         .{ .darwin_symbol = "_clock_gettime", .linux_equiv = "libc:clock_gettime(mapped_clk_id)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_clock_gettime) },
+        .{ .darwin_symbol = "_clock_getres", .linux_equiv = "libc:clock_getres", .status = .NATIVE_MAPPING, .address = @intFromPtr(&clock_getres) },
         .{ .darwin_symbol = "_pthread_create", .linux_equiv = "libpthread:pthread_create", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_create) },
         .{ .darwin_symbol = "_pthread_join", .linux_equiv = "libpthread:pthread_join", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_join) },
         .{ .darwin_symbol = "_pthread_self", .linux_equiv = "libpthread:pthread_self", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_self) },
@@ -4549,6 +4669,12 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_execlp", .linux_equiv = "libc:execlp", .status = .NATIVE_MAPPING, .address = @intFromPtr(&execlp) },
         .{ .darwin_symbol = "__Unwind_GetIPInfo", .linux_equiv = "reimplemented:0", .status = .THIN_SHIM, .address = @intFromPtr(&shim_unwind_get_ip_info) },
         .{ .darwin_symbol = "_faccessat", .linux_equiv = "libc:faccessat(AT_* translated)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_faccessat) },
+        .{ .darwin_symbol = "_fchmodat", .linux_equiv = "libc:fchmodat(AT_* translated)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_fchmodat) },
+        .{ .darwin_symbol = "_linkat", .linux_equiv = "libc:linkat(AT_* translated)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_linkat) },
+        .{ .darwin_symbol = "_mkdirat", .linux_equiv = "libc:mkdirat", .status = .THIN_SHIM, .address = @intFromPtr(&shim_mkdirat) },
+        .{ .darwin_symbol = "_renameat", .linux_equiv = "libc:renameat", .status = .THIN_SHIM, .address = @intFromPtr(&shim_renameat) },
+        .{ .darwin_symbol = "_symlinkat", .linux_equiv = "libc:symlinkat", .status = .THIN_SHIM, .address = @intFromPtr(&shim_symlinkat) },
+        .{ .darwin_symbol = "_fchownat", .linux_equiv = "libc:fchownat(AT_* translated)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_fchownat) },
         .{ .darwin_symbol = "_fpathconf", .linux_equiv = "libc:fpathconf", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shim_fpathconf) },
         .{ .darwin_symbol = "_creat", .linux_equiv = "libc:creat", .status = .NATIVE_MAPPING, .address = @intFromPtr(&creat) },
         .{ .darwin_symbol = "_poll", .linux_equiv = "libc:poll(pollfd 8B)", .status = .NATIVE_MAPPING, .address = @intFromPtr(&poll) },
@@ -4737,6 +4863,8 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_pthread_attr_getstacksize", .linux_equiv = "libc:pthread_attr_getstacksize", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_attr_getstacksize) },
         .{ .darwin_symbol = "_pthread_cond_timedwait_relative_np", .linux_equiv = "libc:cond_timedwait(rel->abs)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_cond_timedwait_relative) },
         .{ .darwin_symbol = "_pthread_kill", .linux_equiv = "libc:pthread_kill", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_kill) },
+        .{ .darwin_symbol = "_pthread_threadid_np", .linux_equiv = "linux:gettid", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_threadid_np) },
+        .{ .darwin_symbol = "__availability_version_check", .linux_equiv = "stub:available", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_availability_version_check) },
         .{ .darwin_symbol = "_ptrace", .linux_equiv = "deny:ENOSYS", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_deny_syscall_generic) },
         .{ .darwin_symbol = "_res_9_ninit", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_res_fail) },
         .{ .darwin_symbol = "_res_9_nclose", .linux_equiv = "stub:0", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_res_zero) },
@@ -4751,6 +4879,12 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_kqueue", .linux_equiv = "deny:ENOSYS(no kqueue emulation)", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_deny_syscall_generic) },
         .{ .darwin_symbol = "_kevent", .linux_equiv = "deny:ENOSYS(no kqueue emulation)", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_deny_syscall_generic) },
         .{ .darwin_symbol = "_chroot", .linux_equiv = "deny:ENOSYS", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_deny_syscall_generic) },
+        .{ .darwin_symbol = "_fcopyfile", .linux_equiv = "stub:ENOSYS", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_fcopyfile) },
+        .{ .darwin_symbol = "__getdirentries64", .linux_equiv = "stub:ENOSYS", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_getdirentries64) },
+        .{ .darwin_symbol = "_getdirentries64", .linux_equiv = "stub:ENOSYS", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_getdirentries64) },
+        .{ .darwin_symbol = "___getdirentries64", .linux_equiv = "stub:ENOSYS", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_getdirentries64) },
+        .{ .darwin_symbol = "___ulock_wait2", .linux_equiv = "stub:ENOSYS", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_ulock_wait2) },
+        .{ .darwin_symbol = "___ulock_wake", .linux_equiv = "stub:ENOSYS", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_ulock_wake) },
         .{ .darwin_symbol = "_sysctl", .linux_equiv = "libc:sysctl(darwin MIBs differ)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_sysctl) },
         .{ .darwin_symbol = "_connectx", .linux_equiv = "deny:ENOSYS", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_connectx) },
         .{ .darwin_symbol = "_tcgetattr", .linux_equiv = "libc:tcgetattr(DarwinTermios)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_tcgetattr) },
@@ -4824,6 +4958,8 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_pthread_attr_setdetachstate", .linux_equiv = "libc:pthread_attr_setdetachstate", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_attr_setdetachstate) },
         .{ .darwin_symbol = "_pthread_attr_getdetachstate", .linux_equiv = "libc:pthread_attr_getdetachstate", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_attr_getdetachstate) },
         .{ .darwin_symbol = "_pthread_attr_setstacksize", .linux_equiv = "libc:pthread_attr_setstacksize", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_attr_setstacksize) },
+        .{ .darwin_symbol = "_pthread_attr_setguardsize", .linux_equiv = "libc:pthread_attr_setguardsize", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_attr_setguardsize) },
+        .{ .darwin_symbol = "_pthread_attr_getguardsize", .linux_equiv = "libc:pthread_attr_getguardsize", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_attr_getguardsize) },
         .{ .darwin_symbol = "_pthread_detach", .linux_equiv = "libc:pthread_detach", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_detach) },
         .{ .darwin_symbol = "_pthread_setname_np", .linux_equiv = "libc:pthread_setname_np(pthread_self)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_setname_np) },
         .{ .darwin_symbol = "_pthread_getname_np", .linux_equiv = "libc:pthread_getname_np(pthread_self)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_getname_np) },
@@ -4834,6 +4970,9 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "__dyld_get_image_header", .linux_equiv = "runtime:main_image", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_dyld_get_image_header) },
         .{ .darwin_symbol = "__dyld_get_image_name", .linux_equiv = "runtime:target_path", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_dyld_get_image_name) },
         .{ .darwin_symbol = "__dyld_get_image_vmaddr_slide", .linux_equiv = "runtime:slide", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_dyld_get_image_vmaddr_slide) },
+        .{ .darwin_symbol = "__dyld_image_path_containing_address", .linux_equiv = "runtime:main_image_path", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_dyld_image_path_containing_address) },
+        .{ .darwin_symbol = "_dyld_image_path_containing_address", .linux_equiv = "runtime:main_image_path", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_dyld_image_path_containing_address) },
+        .{ .darwin_symbol = "__dyld_get_image_header_containing_address", .linux_equiv = "runtime:main_image_header", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_dyld_header_containing_address) },
         .{ .darwin_symbol = "__NSGetExecutablePath", .linux_equiv = "runtime:target_path", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_NSGetExecutablePath) },
         .{ .darwin_symbol = "_bzero", .linux_equiv = "libc:memset(0)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_bzero) },
         .{ .darwin_symbol = "___bzero", .linux_equiv = "libc:memset(0)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_bzero) },
@@ -4889,6 +5028,8 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_fseeko", .linux_equiv = "libc:fseeko(DarwinFile)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_fseeko) },
         .{ .darwin_symbol = "_fsetxattr", .linux_equiv = "libc:fsetxattr(no position)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_fsetxattr) },
         .{ .darwin_symbol = "_writev", .linux_equiv = "libc:writev(iovec 16B)", .status = .NATIVE_MAPPING, .address = @intFromPtr(&writev) },
+        .{ .darwin_symbol = "_preadv", .linux_equiv = "libc:preadv(iovec 16B)", .status = .NATIVE_MAPPING, .address = @intFromPtr(&preadv) },
+        .{ .darwin_symbol = "_pwritev", .linux_equiv = "libc:pwritev(iovec 16B)", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pwritev) },
         .{ .darwin_symbol = "_readv", .linux_equiv = "libc:readv(iovec 16B)", .status = .NATIVE_MAPPING, .address = @intFromPtr(&readv) },
         .{ .darwin_symbol = "_sigaltstack", .linux_equiv = "linux:sigaltstack(mapped)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_sigaltstack) },
         .{ .darwin_symbol = "_kill", .linux_equiv = "libc:kill(mapped_sig)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_kill) },

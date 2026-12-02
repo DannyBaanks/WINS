@@ -19,6 +19,32 @@ pub const RunOptions = struct {
     stats: bool = false,
 };
 
+var rt_allocator: ?std.mem.Allocator = null;
+var rt_io: ?std.Io = null;
+var rt_lib_dirs: []const []const u8 = &.{};
+
+fn rtDlopen(path: [*:0]const u8) callconv(.c) ?*anyopaque {
+    const a = rt_allocator orelse return null;
+    const io = rt_io orelse return null;
+    const ctx = resolver.DyldContext.openRuntimeLibrary(a, io, std.mem.span(path), rt_lib_dirs) catch return null;
+    return @ptrCast(ctx);
+}
+
+fn rtDlsym(handle: ?*anyopaque, symbol: [*:0]const u8) callconv(.c) ?*anyopaque {
+    const h = handle orelse return null;
+    const ctx: *resolver.DyldContext = @ptrCast(@alignCast(h));
+    const name = std.mem.span(symbol);
+    // dlsym takes the C name; Mach-O exports carry a leading underscore.
+    var buf: [256]u8 = undefined;
+    if (name.len + 1 < buf.len) {
+        buf[0] = '_';
+        @memcpy(buf[1 .. 1 + name.len], name);
+        if (resolver.DyldContext.runtimeSymbol(ctx, buf[0 .. 1 + name.len])) |addr| return @ptrFromInt(addr);
+    }
+    const addr = resolver.DyldContext.runtimeSymbol(ctx, name) orelse return null;
+    return @ptrFromInt(addr);
+}
+
 fn readWholeFile(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
     const c_path = try allocator.dupeZ(u8, path);
     defer allocator.free(c_path);
@@ -160,6 +186,11 @@ pub fn runTarget(allocator: std.mem.Allocator, io: std.Io, opts: RunOptions) !c_
 
     signals.active_image_base = ctx.image_base;
     tracer.record(.TRANSFER_CONTROL, "rip=0x{x} seccomp_trap={}", .{ entry_addr, seccomp_ok });
+    rt_allocator = allocator;
+    rt_io = io;
+    rt_lib_dirs = opts.lib_dirs;
+    shims.rt_dlopen_hook = &rtDlopen;
+    shims.rt_dlsym_hook = &rtDlsym;
     shims.setNsArgs(@intCast(total_argc), @ptrCast(c_argv.ptr));
     shims.setMainImage(allocator, ctx.image_base, ctx.slide, opts.target_path);
     dyld.runInitializers(ctx.argc, ctx.argv, ctx.envp, ctx.apple);
