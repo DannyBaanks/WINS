@@ -128,6 +128,14 @@ comptime {
     std.debug.assert(@sizeOf(LibcxxString) == 24);
 }
 
+pub fn shim_string_find(self: *const LibcxxString, c: u8, pos: usize) callconv(.c) usize {
+    if (trace.active_tracer) |t| t.recordExternalCall("__ZNKSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE4findEcm");
+    const str = self.slice();
+    if (pos >= str.len) return std.math.maxInt(usize);
+    if (std.mem.indexOfScalarPos(u8, str, pos, c)) |i| return i;
+    return std.math.maxInt(usize);
+}
+
 pub fn shim_string_dtor(self: *LibcxxString) callconv(.c) void {
     if (trace.active_tracer) |t| t.recordExternalCall("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEED1Ev");
     if (self.isLong()) {
@@ -1308,3 +1316,39 @@ pub fn shim_throw_system_error(ev: c_int, what_arg: ?[*:0]const u8) callconv(.c)
     std.debug.print("WINS-LIBCXX: std::system_error(ev={d}): {s}\n", .{ ev, msg });
     abort();
 }
+
+// ============================================================================
+// Minimal std::__1 iostream surface (error-path streams for CLI tools).
+// The objects are inert: they only need to exist and not crash when bound.
+// ============================================================================
+
+pub var cerr_storage: [256]u8 align(16) = [_]u8{0} ** 256;
+pub var cout_storage: [256]u8 align(16) = [_]u8{0} ** 256;
+pub var ctype_id_storage: [32]u8 align(16) = [_]u8{0} ** 32;
+var facet_dummy: [64]u8 align(16) = [_]u8{0} ** 64;
+
+pub fn shim_cerr() callconv(.c) *anyopaque {
+    return &cerr_storage;
+}
+
+pub fn shim_use_facet(_: ?*const anyopaque, _: ?*const anyopaque) callconv(.c) ?*anyopaque {
+    return &facet_dummy;
+}
+
+pub fn shim_ios_getloc(_: ?*const anyopaque) callconv(.c) ?*anyopaque {
+    return null; // empty locale (single pointer ABI)
+}
+
+pub fn shim_ostream_put(self: ?*anyopaque, _: u8) callconv(.c) ?*anyopaque {
+    return self;
+}
+
+pub fn shim_ostream_flush(self: ?*anyopaque) callconv(.c) ?*anyopaque {
+    return self;
+}
+
+pub fn shim_ostream_sentry_ctor(_: ?*anyopaque, _: u8) callconv(.c) void {}
+pub fn shim_ostream_sentry_ctor1(_: ?*anyopaque) callconv(.c) void {}
+pub fn shim_ostream_sentry_dtor(_: ?*anyopaque) callconv(.c) void {}
+
+pub fn noop() callconv(.c) void {}

@@ -4272,6 +4272,7 @@ const native_lib_mappings = [_]NativeLibMapping{
     .{ .macho_base = "liblzma.5.dylib", .linux_so = "liblzma.so.5" },
     .{ .macho_base = "liblz4.1.dylib", .linux_so = "liblz4.so.1" },
     .{ .macho_base = "libbz2.1.0.dylib", .linux_so = "libbz2.so.1.0" },
+    .{ .macho_base = "libxml2.2.dylib", .linux_so = "libxml2.so.2" },
     // OpenSSL 3 is cross-platform at the symbol level; both sides use 3.x.
     .{ .macho_base = "libssl.3.dylib", .linux_so = "libssl.so.3" },
     .{ .macho_base = "libcrypto.3.dylib", .linux_so = "libcrypto.so.3" },
@@ -4286,7 +4287,7 @@ const native_lib_mappings = [_]NativeLibMapping{
     .{ .macho_base = "libgssapi_krb5.2.dylib", .linux_so = "libgssapi_krb5.so.2" },
 };
 
-var native_lib_handles: [native_lib_mappings.len]?*anyopaque = .{ null, null, null, null, null, null, null, null, null, null, null, null, null, null, null };
+var native_lib_handles: [native_lib_mappings.len]?*anyopaque = .{ null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null };
 
 pub fn nativeLinuxLibraryForDylib(dylib_path: []const u8) ?[*:0]const u8 {
     const base = std.fs.path.basename(dylib_path);
@@ -4616,6 +4617,19 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "__ZdaPv", .linux_equiv = "libcxx:operator_delete_array", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_operator_delete_array) },
         .{ .darwin_symbol = "__ZdaPvm", .linux_equiv = "libcxx:operator_delete_array_sized", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_operator_delete_array_sized) },
         .{ .darwin_symbol = "__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEED1Ev", .linux_equiv = "libcxx:string_dtor", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_string_dtor) },
+        .{ .darwin_symbol = "__ZNSt3__14cerrE", .linux_equiv = "libcxx:cerr(inert)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.cerr_storage) },
+        .{ .darwin_symbol = "__ZNSt3__14coutE", .linux_equiv = "libcxx:cout(inert)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.cout_storage) },
+        .{ .darwin_symbol = "__ZNSt3__15ctypeIcE2idE", .linux_equiv = "libcxx:ctype-id", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.ctype_id_storage) },
+        .{ .darwin_symbol = "__ZNKSt3__16locale9use_facetERNS0_2idE", .linux_equiv = "libcxx:use_facet(dummy)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_use_facet) },
+        .{ .darwin_symbol = "__ZNKSt3__18ios_base6getlocEv", .linux_equiv = "libcxx:getloc(null)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_ios_getloc) },
+        .{ .darwin_symbol = "__ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE3putEc", .linux_equiv = "libcxx:ostream_put(noop)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_ostream_put) },
+        .{ .darwin_symbol = "__ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE5flushEv", .linux_equiv = "libcxx:ostream_flush(noop)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_ostream_flush) },
+        .{ .darwin_symbol = "__ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE6sentryC1ERS3_", .linux_equiv = "libcxx:sentry_ctor(noop)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_ostream_sentry_ctor) },
+        .{ .darwin_symbol = "__ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE6sentryC2ERS3_", .linux_equiv = "libcxx:sentry_ctor(noop)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_ostream_sentry_ctor) },
+        .{ .darwin_symbol = "__ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE6sentryD1Ev", .linux_equiv = "libcxx:sentry_dtor(noop)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_ostream_sentry_dtor) },
+        .{ .darwin_symbol = "__ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE6sentryD2Ev", .linux_equiv = "libcxx:sentry_dtor(noop)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_ostream_sentry_dtor) },
+        .{ .darwin_symbol = "__ZNSt3__16localeD1Ev", .linux_equiv = "libcxx:locale_dtor(noop)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.noop) },
+        .{ .darwin_symbol = "__ZNKSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE4findEcm", .linux_equiv = "libcxx:string_find", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_string_find) },
         .{ .darwin_symbol = "__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6assignEPKc", .linux_equiv = "libcxx:string_assign", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_string_assign_cstr) },
         .{ .darwin_symbol = "__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEEC2ERKS5_mmRKS4_", .linux_equiv = "libcxx:string_substr_ctor", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_string_ctor_substr) },
         .{ .darwin_symbol = "__ZNSt3__15mutex4lockEv", .linux_equiv = "libcxx:mutex_lock", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_mutex_lock) },
