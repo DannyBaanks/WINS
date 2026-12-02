@@ -24,6 +24,13 @@ pub fn registerImageRanges(ranges: []const ImageRange) void {
     for (ranges[0..image_range_count], 0..) |r, i| image_ranges[i] = r;
 }
 
+fn imageOffsetFor(addr: usize) ?usize {
+    for (image_ranges[0..image_range_count]) |r| {
+        if (addr >= r.start and addr < r.end) return addr - r.start;
+    }
+    return null;
+}
+
 fn moduleFor(addr: usize) []const u8 {
     for (image_ranges[0..image_range_count]) |r| {
         if (addr >= r.start and addr < r.end) return r.name;
@@ -66,6 +73,7 @@ pub fn handleDarwinSyscallOrCrash(sig: std.os.linux.SIG, info: *const std.posix.
     const sig_num: i32 = @intCast(@intFromEnum(sig));
     var rip: usize = 0;
     var rsp: usize = 0;
+    var rbp: usize = 0;
     var rax: usize = 0;
     var rdi: usize = 0;
     var rsi: usize = 0;
@@ -83,6 +91,7 @@ pub fn handleDarwinSyscallOrCrash(sig: std.os.linux.SIG, info: *const std.posix.
         const uc: *c_uctx.ucontext_t = @ptrCast(@alignCast(raw));
         rip = @bitCast(uc.uc_mcontext.gregs[REG_RIP]);
         rsp = @bitCast(uc.uc_mcontext.gregs[REG_RSP]);
+        rbp = @bitCast(uc.uc_mcontext.gregs[10]); // REG_RBP
         rax = @bitCast(uc.uc_mcontext.gregs[REG_RAX]);
         rdi = @bitCast(uc.uc_mcontext.gregs[REG_RDI]);
         rsi = @bitCast(uc.uc_mcontext.gregs[REG_RSI]);
@@ -158,7 +167,24 @@ pub fn handleDarwinSyscallOrCrash(sig: std.os.linux.SIG, info: *const std.posix.
         var bt: [32]?*anyopaque = undefined;
         const n = c_exec.backtrace(@ptrCast(&bt), bt.len);
         if (n > 0) c_exec.backtrace_symbols_fd(@ptrCast(&bt), @intCast(n), 2);
-        std.debug.print("stack:", .{});
+        std.debug.print("frames:", .{});
+        var fp = rbp;
+        var k: usize = 0;
+        while (k < 10 and fp > 0x700000000000 and fp < 0x800000000000) : (k += 1) {
+            const ret: *const usize = @ptrFromInt(fp + 8);
+            const v = ret.*;
+            if (imageOffsetFor(v)) |ioff| {
+                std.debug.print(" [rg+0x{x}]", .{ioff});
+            } else {
+                std.debug.print(" [0x{x}:{s}]", .{ v, moduleFor(v) });
+            }
+            const next: *const usize = @ptrFromInt(fp);
+            const nv = next.*;
+            if (nv <= fp) break;
+            fp = nv;
+        }
+        std.debug.print("\nstack:", .{});
+        std.debug.print(" rbp=0x{x}", .{rbp});
         var i: usize = 0;
         while (i < 8) : (i += 1) {
             const slot: *const usize = @ptrFromInt(rsp + i * 8);
@@ -168,7 +194,11 @@ pub fn handleDarwinSyscallOrCrash(sig: std.os.linux.SIG, info: *const std.posix.
             if (c_dl.dladdr(@ptrFromInt(v), &dl_info2) != 0) {
                 off = v - @as(usize, @intFromPtr(dl_info2.dli_fbase));
             }
-            std.debug.print(" [0x{x}:{s}+0x{x}]", .{ v, moduleFor(v), off });
+            if (imageOffsetFor(v)) |ioff| {
+                std.debug.print(" [0x{x}:{s}+0x{x}]", .{ v, moduleFor(v), ioff });
+            } else {
+                std.debug.print(" [0x{x}:{s}+0x{x}]", .{ v, moduleFor(v), off });
+            }
         }
         std.debug.print("\n", .{});
     }

@@ -12,11 +12,25 @@ pub const CFTypeID = enum(usize) {
     boolean = 3,
     data = 4,
     dictionary = 5,
+    date = 6,
+    number = 7,
 };
 
 const CFData = struct {
     obj: Object,
     bytes: []u8,
+};
+
+const CFNumber = struct {
+    obj: Object,
+    is_float: bool,
+    ival: i64,
+    fval: f64,
+};
+
+const CFDate = struct {
+    obj: Object,
+    abs_time: f64,
 };
 
 const CFDictionary = struct {
@@ -144,6 +158,14 @@ pub fn release(p: ?*anyopaque) void {
             std.heap.c_allocator.destroy(a);
         },
         .boolean => {},
+        .date => {
+            const d: *CFDate = @ptrCast(@alignCast(o));
+            std.heap.c_allocator.destroy(d);
+        },
+        .number => {
+            const n: *CFNumber = @ptrCast(@alignCast(o));
+            std.heap.c_allocator.destroy(n);
+        },
         .data => {
             const d: *CFData = @ptrCast(@alignCast(o));
             std.heap.c_allocator.free(d.bytes);
@@ -282,6 +304,27 @@ pub fn dataCreate(bytes: ?[*]const u8, len: usize) ?*anyopaque {
     return @ptrCast(d);
 }
 
+pub fn dataCreateMutable(capacity: usize) ?*anyopaque {
+    const d = std.heap.c_allocator.create(CFData) catch return null;
+    const bytes = std.heap.c_allocator.alloc(u8, capacity) catch {
+        std.heap.c_allocator.destroy(d);
+        return null;
+    };
+    d.* = .{ .obj = .{ .type_id = .data, .refs = 1 }, .bytes = bytes };
+    return @ptrCast(d);
+}
+
+pub fn dataAppendBytes(p: ?*anyopaque, bytes: ?[*]const u8, len: usize) void {
+    const o = asObject(p) orelse return;
+    if (o.type_id != .data) return;
+    const d: *CFData = @ptrCast(@alignCast(o));
+    const src = bytes orelse return;
+    const old_len = d.bytes.len;
+    const grown = std.heap.c_allocator.realloc(d.bytes, old_len + len) catch return;
+    @memcpy(grown[old_len..], src[0..len]);
+    d.bytes = grown;
+}
+
 pub fn dataGetBytePtr(p: ?*anyopaque) ?[*]const u8 {
     const o = asObject(p) orelse return null;
     if (o.type_id != .data) return null;
@@ -336,3 +379,96 @@ pub fn dictionaryGetValue(p: ?*anyopaque, key: ?*anyopaque) ?*anyopaque {
 pub var kCFTypeArrayCallBacksValue: u64 = 0;
 pub var kCFTypeDictionaryValueCallBacksValue: u64 = 0;
 pub var kCFCopyStringDictionaryKeyCallBacksValue: u64 = 0;
+
+// ---- CFDate ----
+pub fn dateCreate(abs_time: f64) ?*anyopaque {
+    const d = std.heap.c_allocator.create(CFDate) catch return null;
+    d.* = .{ .obj = .{ .type_id = .date, .refs = 1 }, .abs_time = abs_time };
+    return @ptrCast(d);
+}
+
+pub fn dateGetAbsoluteTime(p: ?*anyopaque) f64 {
+    const o = asObject(p) orelse return 0;
+    if (o.type_id != .date) return 0;
+    const d: *CFDate = @ptrCast(@alignCast(o));
+    return d.abs_time;
+}
+
+pub fn equal(a: ?*anyopaque, b: ?*anyopaque) bool {
+    if (a == b) return true;
+    const oa = asObject(a) orelse return false;
+    const ob = asObject(b) orelse return false;
+    if (oa.type_id != ob.type_id) return false;
+    switch (oa.type_id) {
+        .string => return std.mem.eql(u8, asString(a).?.utf8, asString(b).?.utf8),
+        .data => {
+            const da: *CFData = @ptrCast(@alignCast(oa));
+            const db: *CFData = @ptrCast(@alignCast(ob));
+            return std.mem.eql(u8, da.bytes, db.bytes);
+        },
+        .boolean => {
+            const ba: *CFBoolean = @ptrCast(@alignCast(oa));
+            const bb: *CFBoolean = @ptrCast(@alignCast(ob));
+            return ba.value == bb.value;
+        },
+        .date => {
+            const da: *CFDate = @ptrCast(@alignCast(oa));
+            const db: *CFDate = @ptrCast(@alignCast(ob));
+            return da.abs_time == db.abs_time;
+        },
+        else => return false,
+    }
+}
+
+// ---- CFNumber ----
+pub fn numberCreate(type_code: c_int, value_ptr: ?*const anyopaque) ?*anyopaque {
+    const n = std.heap.c_allocator.create(CFNumber) catch return null;
+    n.* = .{ .obj = .{ .type_id = .number, .refs = 1 }, .is_float = false, .ival = 0, .fval = 0 };
+    if (value_ptr) |vp| {
+        switch (type_code) {
+            1 => n.ival = @as(*const i8, @ptrCast(@alignCast(vp))).*,
+            2 => n.ival = @as(*const i16, @ptrCast(@alignCast(vp))).*,
+            3 => n.ival = @as(*const i32, @ptrCast(@alignCast(vp))).*,
+            4 => n.ival = @as(*const i64, @ptrCast(@alignCast(vp))).*,
+            5 => {
+                n.is_float = true;
+                n.fval = @as(*const f32, @ptrCast(@alignCast(vp))).*;
+            },
+            6 => {
+                n.is_float = true;
+                n.fval = @as(*const f64, @ptrCast(@alignCast(vp))).*;
+            },
+            else => {},
+        }
+    }
+    return @ptrCast(n);
+}
+
+pub fn numberGetValue(p: ?*anyopaque, type_code: c_int, out: ?*anyopaque) u8 {
+    const o = asObject(p) orelse return 0;
+    if (o.type_id != .number) return 0;
+    const n: *CFNumber = @ptrCast(@alignCast(o));
+    const op = out orelse return 0;
+    switch (type_code) {
+        1 => @as(*i8, @ptrCast(@alignCast(op))).* = @truncate(n.ival),
+        2 => @as(*i16, @ptrCast(@alignCast(op))).* = @truncate(n.ival),
+        3 => @as(*i32, @ptrCast(@alignCast(op))).* = @truncate(n.ival),
+        4 => @as(*i64, @ptrCast(@alignCast(op))).* = n.ival,
+        5 => @as(*f32, @ptrCast(@alignCast(op))).* = @floatCast(if (n.is_float) n.fval else @as(f64, @floatFromInt(n.ival))),
+        6 => @as(*f64, @ptrCast(@alignCast(op))).* = if (n.is_float) n.fval else @floatFromInt(n.ival),
+        else => return 0,
+    }
+    return 1;
+}
+
+pub fn stringCreateExternalRepresentation(p: ?*anyopaque, encoding: u32) ?*anyopaque {
+    if (encoding != 0x08000100) return null;
+    const st = asString(p) orelse return null;
+    return dataCreate(st.utf8.ptr, st.utf8.len);
+}
+
+pub fn stringCreateWithBytes(bytes: ?[*]const u8, len: usize, encoding: u32) ?*anyopaque {
+    if (encoding != 0x08000100) return null;
+    const b = bytes orelse return null;
+    return @ptrCast(CFString.create(b[0..len]));
+}

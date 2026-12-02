@@ -266,6 +266,12 @@ extern "c" fn gethostbyname2(name: [*:0]const u8, af: c_int) ?*anyopaque;
 extern "c" fn gethostbyaddr(addr: ?*const anyopaque, len: u32, af: c_int) ?*anyopaque;
 extern "c" fn inet_addr(cp: [*:0]const u8) u32;
 extern "c" fn times(buf: ?*anyopaque) c_long;
+extern "c" fn getgrgid_r(gid: u32, grp: *anyopaque, buf: [*]u8, buflen: usize, result: *?*anyopaque) c_int;
+extern "c" fn getnameinfo(addr: ?*const anyopaque, addrlen: u32, host: ?[*]u8, hostlen: u32, serv: ?[*]u8, servlen: u32, flags: c_int) c_int;
+extern "c" fn wait4(pid: c_int, status: ?*c_int, options: c_int, usage: ?*anyopaque) c_int;
+extern "c" fn pthread_attr_getstacksize(attr: *anyopaque, out: *usize) c_int;
+extern "c" fn pthread_cond_timedwait(cond: *anyopaque, mutex: *anyopaque, abstime: *const anyopaque) c_int;
+extern "c" fn pthread_kill(th: usize, sig: c_int) c_int;
 extern "c" fn regcomp(preg: *anyopaque, pattern: [*:0]const u8, cflags: c_int) c_int;
 extern "c" fn regexec(preg: *const anyopaque, string: [*:0]const u8, nmatch: usize, pmatch: ?*anyopaque, eflags: c_int) c_int;
 extern "c" fn regfree(preg: *anyopaque) void;
@@ -2112,6 +2118,66 @@ fn shim_SCDynamicStoreCopyProxies(_: ?*anyopaque) callconv(.c) ?*anyopaque {
     return null; // no system proxy configuration
 }
 
+fn shim_getnameinfo(addr: ?*const anyopaque, addrlen: u32, host: ?[*]u8, hostlen: u32, serv: ?[*]u8, servlen: u32, darwin_flags: c_int) callconv(.c) c_int {
+    record("_getnameinfo");
+    var lx: c_int = 0;
+    if ((darwin_flags & 0x1) != 0) lx |= 0x4; // NI_NOFQDN
+    if ((darwin_flags & 0x2) != 0) lx |= 0x1; // NI_NUMERICHOST
+    if ((darwin_flags & 0x4) != 0) lx |= 0x8; // NI_NAMEREQD
+    if ((darwin_flags & 0x8) != 0) lx |= 0x2; // NI_NUMERICSERV
+    if ((darwin_flags & 0x10) != 0) lx |= 0x10; // NI_DGRAM
+    return darwinEaiFromLinux(getnameinfo(addr, addrlen, host, hostlen, serv, servlen, lx));
+}
+
+fn shim_pthread_cond_timedwait_relative(cond: *anyopaque, mutex: *anyopaque, rel: ?*const anyopaque) callconv(.c) c_int {
+    record("_pthread_cond_timedwait_relative_np");
+    var now: std.c.timespec = undefined;
+    _ = clock_gettime(0, &now); // CLOCK_REALTIME
+    var abs = now;
+    if (rel) |r| {
+        const rt: *const std.c.timespec = @ptrCast(@alignCast(r));
+        abs.sec += rt.sec;
+        abs.nsec += rt.nsec;
+        if (abs.nsec >= 1_000_000_000) {
+            abs.sec += 1;
+            abs.nsec -= 1_000_000_000;
+        }
+    }
+    return pthread_cond_timedwait(cond, mutex, &abs);
+}
+
+fn shim_res_fail() callconv(.c) c_int {
+    record("_res_9_*");
+    __errno_location().* = 38;
+    return -1;
+}
+fn shim_res_zero() callconv(.c) c_int {
+    record("_res_9_*");
+    return 0;
+}
+fn shim_mach_vm_region_fail() callconv(.c) c_int {
+    record("_mach_vm_region");
+    return 1; // KERN_INVALID_ADDRESS
+}
+fn shim_proc_regionfilename(_: c_int, _: u64, _: ?*anyopaque, size: ?*u32) callconv(.c) c_int {
+    record("_proc_regionfilename");
+    if (size) |sz| sz.* = 0;
+    return 0;
+}
+fn shim_notify_is_valid_token(_: c_int) callconv(.c) c_int {
+    record("_notify_is_valid_token");
+    return 0;
+}
+fn shim_xpc_date_null() callconv(.c) ?*anyopaque {
+    record("_xpc_date_create_from_current");
+    return null;
+}
+fn shim_deny_syscall_generic() callconv(.c) c_int {
+    record("_deny_syscall");
+    __errno_location().* = 38; // ENOSYS
+    return -1;
+}
+
 fn shim_pthread_sigmask(how: c_int, dset: ?*const u32, doset: ?*u32) callconv(.c) c_int {
     record("_pthread_sigmask");
     var lx_set: std.os.linux.sigset_t = undefined;
@@ -2192,6 +2258,9 @@ fn shim_posix_spawn(pid: *c_int, path: [*:0]const u8, fa: ?*const anyopaque, att
 
 // Security.framework / SecureTransport: not implemented. The symbols must
 // resolve for libcurl to load; every call reports failure instead of pretending.
+var sec_dummy_policy_apple_ssl: u64 = 0;
+var sec_dummy_policy_oid: u64 = 0;
+
 fn shim_security_null() callconv(.c) ?*anyopaque {
     record("_Sec*");
     return null;
@@ -2268,6 +2337,24 @@ fn shim_CFArrayAppendValue(a: ?*anyopaque, v: ?*anyopaque) callconv(.c) void {
     record("_CFArrayAppendValue");
     cf.arrayAppendValue(a, v);
 }
+fn shim_CFDateCreate(_: ?*anyopaque, abs_time: f64) callconv(.c) ?*anyopaque {
+    record("_CFDateCreate");
+    return cf.dateCreate(abs_time);
+}
+fn shim_CFDateGetAbsoluteTime(d: ?*anyopaque) callconv(.c) f64 {
+    record("_CFDateGetAbsoluteTime");
+    return cf.dateGetAbsoluteTime(d);
+}
+
+fn shim_CFDataCreateMutable(_: ?*anyopaque, cap: usize) callconv(.c) ?*anyopaque {
+    record("_CFDataCreateMutable");
+    return cf.dataCreateMutable(cap);
+}
+fn shim_CFDataAppendBytes(d: ?*anyopaque, bytes: ?[*]const u8, len: usize) callconv(.c) void {
+    record("_CFDataAppendBytes");
+    cf.dataAppendBytes(d, bytes, len);
+}
+
 fn shim_CFDataCreate(_: ?*anyopaque, bytes: ?[*]const u8, len: usize) callconv(.c) ?*anyopaque {
     record("_CFDataCreate");
     return cf.dataCreate(bytes, len);
@@ -2288,6 +2375,65 @@ fn shim_CFDictionaryGetTypeID() callconv(.c) usize {
     record("_CFDictionaryGetTypeID");
     return cf.dictionaryGetTypeID();
 }
+fn shim_CFStringGetMaximumSizeForEncoding(len: c_long, _: u32) callconv(.c) c_long {
+    record("_CFStringGetMaximumSizeForEncoding");
+    return len * 4; // UTF-8 worst case per UTF-16 unit
+}
+
+fn shim_CFStringCreateWithBytes(_: ?*anyopaque, bytes: ?[*]const u8, len: usize, encoding: u32, _: u8) callconv(.c) ?*anyopaque {
+    record("_CFStringCreateWithBytes");
+    return cf.stringCreateWithBytes(bytes, len, encoding);
+}
+
+fn shim_CFStringCreateExternalRepresentation(_: ?*anyopaque, s: ?*anyopaque, encoding: u32, _: u8) callconv(.c) ?*anyopaque {
+    record("_CFStringCreateExternalRepresentation");
+    return cf.stringCreateExternalRepresentation(s, encoding);
+}
+
+fn shim_CFNumberCreate(_: ?*anyopaque, type_code: c_int, value_ptr: ?*const anyopaque) callconv(.c) ?*anyopaque {
+    record("_CFNumberCreate");
+    return cf.numberCreate(type_code, value_ptr);
+}
+fn shim_CFNumberGetValue(n: ?*anyopaque, type_code: c_int, out: ?*anyopaque) callconv(.c) u8 {
+    record("_CFNumberGetValue");
+    return cf.numberGetValue(n, type_code, out);
+}
+
+fn shim_CFErrorGetCode(_: ?*anyopaque) callconv(.c) c_long {
+    record("_CFErrorGetCode");
+    return 0;
+}
+fn shim_CFErrorGetDomain(_: ?*anyopaque) callconv(.c) ?*anyopaque {
+    record("_CFErrorGetDomain");
+    return null;
+}
+fn shim_CFErrorCopyDescription2(_: ?*anyopaque) callconv(.c) ?*anyopaque {
+    record("_CFErrorCopyDescription");
+    return null;
+}
+
+fn shim_CFErrorCopyDescription(_: ?*anyopaque) callconv(.c) ?*anyopaque {
+    record("_CFErrorCopyDescription");
+    return null;
+}
+
+fn shim_CFEqual(a: ?*anyopaque, b: ?*anyopaque) callconv(.c) u8 {
+    record("_CFEqual");
+    return if (cf.equal(a, b)) 1 else 0;
+}
+
+fn shim_CFDictionaryGetValueIfPresent(d: ?*anyopaque, k: ?*anyopaque, out: *?*anyopaque) callconv(.c) u8 {
+    record("_CFDictionaryGetValueIfPresent");
+    const v = cf.dictionaryGetValue(d, k);
+    out.* = v;
+    return if (v != null) 1 else 0;
+}
+
+fn shim_CFDictionaryContainsKey(d: ?*anyopaque, k: ?*anyopaque) callconv(.c) u8 {
+    record("_CFDictionaryContainsKey");
+    return if (cf.dictionaryGetValue(d, k) != null) 1 else 0;
+}
+
 fn shim_CFDictionaryGetValue(d: ?*anyopaque, k: ?*anyopaque) callconv(.c) ?*anyopaque {
     record("_CFDictionaryGetValue");
     return cf.dictionaryGetValue(d, k);
@@ -4488,11 +4634,26 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_CFArrayCreateMutable", .linux_equiv = "corefoundation:array", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFArrayCreateMutable) },
         .{ .darwin_symbol = "_CFArrayAppendValue", .linux_equiv = "corefoundation:array", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFArrayAppendValue) },
         .{ .darwin_symbol = "_CFDataCreate", .linux_equiv = "corefoundation:data", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFDataCreate) },
+        .{ .darwin_symbol = "_CFDataCreateMutable", .linux_equiv = "corefoundation:data", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFDataCreateMutable) },
+        .{ .darwin_symbol = "_CFDataAppendBytes", .linux_equiv = "corefoundation:data", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFDataAppendBytes) },
+        .{ .darwin_symbol = "_CFDateCreate", .linux_equiv = "corefoundation:date", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFDateCreate) },
+        .{ .darwin_symbol = "_CFDateGetAbsoluteTime", .linux_equiv = "corefoundation:date", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFDateGetAbsoluteTime) },
         .{ .darwin_symbol = "_CFDataGetBytePtr", .linux_equiv = "corefoundation:data", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFDataGetBytePtr) },
         .{ .darwin_symbol = "_CFDataGetLength", .linux_equiv = "corefoundation:data", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFDataGetLength) },
         .{ .darwin_symbol = "_CFDictionaryCreate", .linux_equiv = "corefoundation:dict", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFDictionaryCreate) },
         .{ .darwin_symbol = "_CFDictionaryGetTypeID", .linux_equiv = "corefoundation:dict", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFDictionaryGetTypeID) },
         .{ .darwin_symbol = "_CFDictionaryGetValue", .linux_equiv = "corefoundation:dict", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFDictionaryGetValue) },
+        .{ .darwin_symbol = "_CFDictionaryContainsKey", .linux_equiv = "corefoundation:dict", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFDictionaryContainsKey) },
+        .{ .darwin_symbol = "_CFDictionaryGetValueIfPresent", .linux_equiv = "corefoundation:dict", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFDictionaryGetValueIfPresent) },
+        .{ .darwin_symbol = "_CFEqual", .linux_equiv = "corefoundation:equal", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFEqual) },
+        .{ .darwin_symbol = "_CFErrorCopyDescription", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_CFErrorCopyDescription) },
+        .{ .darwin_symbol = "_CFNumberCreate", .linux_equiv = "corefoundation:number", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFNumberCreate) },
+        .{ .darwin_symbol = "_CFNumberGetValue", .linux_equiv = "corefoundation:number", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFNumberGetValue) },
+        .{ .darwin_symbol = "_CFStringCreateExternalRepresentation", .linux_equiv = "corefoundation:string->data", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFStringCreateExternalRepresentation) },
+        .{ .darwin_symbol = "_CFStringCreateWithBytes", .linux_equiv = "corefoundation:string", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFStringCreateWithBytes) },
+        .{ .darwin_symbol = "_CFStringGetMaximumSizeForEncoding", .linux_equiv = "corefoundation:string", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFStringGetMaximumSizeForEncoding) },
+        .{ .darwin_symbol = "_CFErrorGetCode", .linux_equiv = "stub:0", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_CFErrorGetCode) },
+        .{ .darwin_symbol = "_CFErrorGetDomain", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_CFErrorGetDomain) },
         .{ .darwin_symbol = "_CFURLCreateFromFileSystemRepresentation", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_CFURLCreateFromFileSystemRepresentation) },
         .{ .darwin_symbol = "_CFURLCreateDataAndPropertiesFromResource", .linux_equiv = "stub:false", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_CFURLCreateDataAndProperties) },
         .{ .darwin_symbol = "_kSecAttrLabel", .linux_equiv = "data:sec-dummy", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&sec_dummy_attr_label) },
@@ -4520,6 +4681,18 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_SecTrustGetCertificateCount", .linux_equiv = "stub:0", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
         .{ .darwin_symbol = "_SecTrustSetAnchorCertificates", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
         .{ .darwin_symbol = "_SecTrustSetAnchorCertificatesOnly", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
+        .{ .darwin_symbol = "_SecCertificateCopyNormalizedIssuerContent", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_null) },
+        .{ .darwin_symbol = "_SecCertificateCopyNormalizedSubjectContent", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_null) },
+        .{ .darwin_symbol = "_SecCertificateCopyShortDescription", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_null) },
+        .{ .darwin_symbol = "_SecItemExport", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
+        .{ .darwin_symbol = "_SecPolicyCopyProperties", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_null) },
+        .{ .darwin_symbol = "_SecTrustCreateWithCertificates", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
+        .{ .darwin_symbol = "_SecTrustEvaluateWithError", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
+        .{ .darwin_symbol = "_SecTrustSetVerifyDate", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
+        .{ .darwin_symbol = "_SecTrustSettingsCopyCertificates", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_null) },
+        .{ .darwin_symbol = "_SecTrustSettingsCopyTrustSettings", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_null) },
+        .{ .darwin_symbol = "_kSecPolicyAppleSSL", .linux_equiv = "data:sec-dummy", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&sec_dummy_policy_apple_ssl) },
+        .{ .darwin_symbol = "_kSecPolicyOid", .linux_equiv = "data:sec-dummy", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&sec_dummy_policy_oid) },
         .{ .darwin_symbol = "_SSLCreateContext", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_ssl_null) },
         .{ .darwin_symbol = "_SSLClose", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_ssl_fail) },
         .{ .darwin_symbol = "_SSLCopyALPNProtocols", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_ssl_fail) },
@@ -4554,6 +4727,30 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_gethostbyaddr", .linux_equiv = "libc:gethostbyaddr", .status = .NATIVE_MAPPING, .address = @intFromPtr(&gethostbyaddr) },
         .{ .darwin_symbol = "_inet_addr", .linux_equiv = "libc:inet_addr", .status = .NATIVE_MAPPING, .address = @intFromPtr(&inet_addr) },
         .{ .darwin_symbol = "_times", .linux_equiv = "libc:times(tms 32B)", .status = .NATIVE_MAPPING, .address = @intFromPtr(&times) },
+        .{ .darwin_symbol = "_stat64", .linux_equiv = "linux:stat->DarwinStat64", .status = .REIMPLEMENTED, .address = @intFromPtr(&fs_shim.shim_stat) },
+        .{ .darwin_symbol = "_lstat64", .linux_equiv = "linux:lstat->DarwinStat64", .status = .REIMPLEMENTED, .address = @intFromPtr(&fs_shim.shim_lstat) },
+        .{ .darwin_symbol = "_fstat64", .linux_equiv = "linux:fstat->DarwinStat64", .status = .REIMPLEMENTED, .address = @intFromPtr(&fs_shim.shim_fstat) },
+        .{ .darwin_symbol = "_select", .linux_equiv = "libc:select(fd_set 128B)", .status = .NATIVE_MAPPING, .address = @intFromPtr(&select) },
+        .{ .darwin_symbol = "_getgrgid_r", .linux_equiv = "libc:getgrgid_r(group same)", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getgrgid_r) },
+        .{ .darwin_symbol = "_getnameinfo", .linux_equiv = "libc:getnameinfo(NI/EAI mapped)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_getnameinfo) },
+        .{ .darwin_symbol = "_wait4", .linux_equiv = "libc:wait4", .status = .NATIVE_MAPPING, .address = @intFromPtr(&wait4) },
+        .{ .darwin_symbol = "_pthread_attr_getstacksize", .linux_equiv = "libc:pthread_attr_getstacksize", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_attr_getstacksize) },
+        .{ .darwin_symbol = "_pthread_cond_timedwait_relative_np", .linux_equiv = "libc:cond_timedwait(rel->abs)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_cond_timedwait_relative) },
+        .{ .darwin_symbol = "_pthread_kill", .linux_equiv = "libc:pthread_kill", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_kill) },
+        .{ .darwin_symbol = "_ptrace", .linux_equiv = "deny:ENOSYS", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_deny_syscall_generic) },
+        .{ .darwin_symbol = "_res_9_ninit", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_res_fail) },
+        .{ .darwin_symbol = "_res_9_nclose", .linux_equiv = "stub:0", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_res_zero) },
+        .{ .darwin_symbol = "_res_9_nsearch", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_res_fail) },
+        .{ .darwin_symbol = "_mach_vm_region", .linux_equiv = "stub:invalid", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_mach_vm_region_fail) },
+        .{ .darwin_symbol = "_proc_regionfilename", .linux_equiv = "stub:empty", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_proc_regionfilename) },
+        .{ .darwin_symbol = "_notify_is_valid_token", .linux_equiv = "stub:0", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_notify_is_valid_token) },
+        .{ .darwin_symbol = "_xpc_date_create_from_current", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_xpc_date_null) },
+        .{ .darwin_symbol = "_sendfile", .linux_equiv = "deny:ENOSYS", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_deny_syscall_generic) },
+        .{ .darwin_symbol = "_sendmsg", .linux_equiv = "deny:ENOSYS(msghdr differs)", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_deny_syscall_generic) },
+        .{ .darwin_symbol = "_recvmsg", .linux_equiv = "deny:ENOSYS(msghdr differs)", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_deny_syscall_generic) },
+        .{ .darwin_symbol = "_kqueue", .linux_equiv = "deny:ENOSYS(no kqueue emulation)", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_deny_syscall_generic) },
+        .{ .darwin_symbol = "_kevent", .linux_equiv = "deny:ENOSYS(no kqueue emulation)", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_deny_syscall_generic) },
+        .{ .darwin_symbol = "_chroot", .linux_equiv = "deny:ENOSYS", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_deny_syscall_generic) },
         .{ .darwin_symbol = "_sysctl", .linux_equiv = "libc:sysctl(darwin MIBs differ)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_sysctl) },
         .{ .darwin_symbol = "_connectx", .linux_equiv = "deny:ENOSYS", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_connectx) },
         .{ .darwin_symbol = "_tcgetattr", .linux_equiv = "libc:tcgetattr(DarwinTermios)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_tcgetattr) },
