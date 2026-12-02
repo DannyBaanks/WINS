@@ -200,9 +200,10 @@ pub fn runTarget(allocator: std.mem.Allocator, io: std.Io, opts: RunOptions) !c_
         }
     }
     tracer.record(.TRANSFER_CONTROL, "rip=0x{x} seccomp_trap={}", .{ entry_addr, seccomp_ok });
+    // Darwin keeps the thread pointer in %gs; Linux leaves %gs at 0. Every
+    // guest gets a Darwin-style TLS block, whichever entry convention it uses.
+    _ = std.os.linux.syscall2(.arch_prctl, 0x1001, @intFromPtr(&guest_gs_block));
     if (mapped.parsed.main_entry == null and mapped.parsed.unixthread_entry != null) {
-        // Darwin keeps the thread pointer in %gs; Linux leaves %gs at 0.
-        _ = std.os.linux.syscall2(.arch_prctl, 0x1001, @intFromPtr(&guest_gs_block));
         // LC_UNIXTHREAD: the entry reads argc from the stack, not from registers.
         var stack_buf: [512 * 1024]u8 align(16) = undefined;
         var env_count: usize = 0;

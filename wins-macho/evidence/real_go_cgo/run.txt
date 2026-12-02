@@ -1,0 +1,11 @@
+# cgo Go binary under WINS-MachO (raw)
+# date: 2026-12-02T07:06:18-06:00
+# built: CGO_ENABLED=1 GOOS=darwin CC='zig cc -target x86_64-macos-none'
+# binary: 2f13c4acce804ef4e81ff9103526d0c23e1bf80e2896b9050d9140badd8e8eee
+# note: linked with LC_MAIN (not LC_UNIXTHREAD) because cgo uses clang
+
+
+=== WINS-MACHO CRASH / BOUNDARY ===
+signal=11 rip=0x7cbb7c66d310 module=gcgo_sym module_off=0x0 base=0x7cbb7c66a000 off=0x3310 rsp=0x7fff5f5844e8 addr=0x0
+rax=0x3d6c6f626d7ff0 rdi=0x3d6c6f626d7973 rsi=0x3d6c6f626d7973 rdx=0x0
+last_event=SIGNAL last_shim=_mmap
