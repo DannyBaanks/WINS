@@ -140,6 +140,7 @@ pub fn runTarget(allocator: std.mem.Allocator, io: std.Io, opts: RunOptions) !c_
         .apple = &apple_arr,
     };
 
+    signals.active_image_base = ctx.image_base;
     tracer.record(.TRANSFER_CONTROL, "rip=0x{x} seccomp_trap={}", .{ entry_addr, seccomp_ok });
     shims.setNsArgs(@intCast(total_argc), @ptrCast(c_argv.ptr));
     shims.setMainImage(allocator, ctx.image_base, ctx.slide, opts.target_path);

@@ -6,6 +6,7 @@ const c_uctx = @cImport({
 });
 
 pub var active_evidence_dir: ?[]const u8 = null;
+pub var active_image_base: usize = 0;
 pub var active_target_path: ?[]const u8 = null;
 
 pub const CrashInfo = struct {
@@ -83,8 +84,8 @@ pub fn handleDarwinSyscallOrCrash(sig: std.os.linux.SIG, info: *const std.posix.
     }
 
     std.debug.print(
-        "\n=== WINS-MACHO CRASH / BOUNDARY ===\nsignal={d} rip=0x{x} rsp=0x{x} addr=0x{x}\nrax=0x{x} rdi=0x{x} rsi=0x{x} rdx=0x{x}\n",
-        .{ sig_num, rip, rsp, si_addr, rax, rdi, rsi, rdx },
+        "\n=== WINS-MACHO CRASH / BOUNDARY ===\nsignal={d} rip=0x{x} base=0x{x} off=0x{x} rsp=0x{x} addr=0x{x}\nrax=0x{x} rdi=0x{x} rsi=0x{x} rdx=0x{x}\n",
+        .{ sig_num, rip, active_image_base, if (rip >= active_image_base) rip - active_image_base else 0, rsp, si_addr, rax, rdi, rsi, rdx },
     );
     if (trace.active_tracer) |t| {
         std.debug.print("last_event={s} last_shim={s}\n", .{

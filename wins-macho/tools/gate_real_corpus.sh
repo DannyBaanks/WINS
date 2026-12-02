@@ -123,13 +123,25 @@ else
     bad "envsubst missing from corpus"
 fi
 
-# 9. tree: directory listing and --version both exit 0.
+# 9. wget: OpenSSL mapped to the host libssl + full libc import graph.
+WGET="$CORPUS/wget/1.24.5/bin/wget"
+if [ -x "$WGET" ]; then
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$WGET" --version)"
+    case "$out" in
+        *"GNU Wget 1.24.5"*) ok "wget --version: GNU Wget 1.24.5" ;;
+        *)                   bad "wget --version: $out" ;;
+    esac
+else
+    bad "wget missing from corpus"
+fi
+
+# 10. tree: directory listing and --version both exit 0.
 ./zig-out/bin/wins_macho --quiet --no-evidence "$TREE" -L 1 "$CORPUS/tree" >/dev/null 2>&1 &&
     ok "tree -L 1" || bad "tree -L 1"
 ./zig-out/bin/wins_macho --quiet --no-evidence "$TREE" --version >/dev/null 2>&1 &&
     ok "tree --version" || bad "tree --version"
 
-# 10. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
+# 11. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
 if [ -n "$ORACLE" ]; then
     line="$(./zig-out/bin/wins_macho_diff --loader ./zig-out/bin/wins_macho --macho "$SQLITE3" \
         --oracle "$ORACLE" --mode sql --iterations 100 --seed 20261201 :memory: 2>&1 | tail -1)"
