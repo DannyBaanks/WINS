@@ -163,6 +163,15 @@ pub fn handleDarwinSyscallOrCrash(sig: std.os.linux.SIG, info: *const std.posix.
         }
     }
 
+    if (std.c.getenv("WINS_MACHO_PEEK")) |peek| {
+        const hex = std.mem.span(peek);
+        const vmaddr = std.fmt.parseInt(u64, hex, 0) catch 0;
+        if (vmaddr != 0 and active_image_base != 0) {
+            const actual = active_image_base + @as(usize, @intCast(vmaddr - 0x100000000));
+            const q: [*]const u64 = @ptrFromInt(actual);
+            std.debug.print("[peek-crash] {x} {x} {x} {x}\n", .{ q[0], q[1], q[2], q[3] });
+        }
+    }
     if (std.c.getenv("WINS_MACHO_BACKTRACE") != null) {
         var bt: [32]?*anyopaque = undefined;
         const n = c_exec.backtrace(@ptrCast(&bt), bt.len);

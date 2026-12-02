@@ -499,7 +499,10 @@ pub const DyldContext = struct {
 
                     if (is_bind) {
                         const ord: usize = @intCast(raw & 0xFFFFFF);
-                        const inline_addend: i64 = @intCast((raw >> 24) & 0xFF);
+                        // The inline addend is a SIGNED 8-bit field; zero-extending
+                        // it turns -1 into 255 and shifts vtable/data pointers.
+                        const raw_add: u8 = @truncate((raw >> 24) & 0xFF);
+                        const inline_addend: i64 = @as(i8, @bitCast(raw_add));
                         if (ord >= imports.len) return error.OutOfBounds;
                         const imp = imports[ord];
                         const res = try self.resolveSymbol(
