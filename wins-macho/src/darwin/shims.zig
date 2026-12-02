@@ -1227,6 +1227,13 @@ var ns_argv_storage: ?[*]const [*:0]const u8 = null;
 pub fn setNsArgs(argc: c_int, argv: [*]const [*:0]const u8) void {
     ns_argc_storage = argc;
     ns_argv_storage = argv;
+    if (shim_log_enabled) {
+        std.debug.print("[argv] argc={d}\n", .{argc});
+        var i: usize = 0;
+        while (i < @as(usize, @intCast(argc))) : (i += 1) {
+            std.debug.print("[argv] [{d}]={s}\n", .{ i, argv[i] });
+        }
+    }
 }
 
 fn shim_NSGetArgc() callconv(.c) *c_int {
@@ -3042,6 +3049,10 @@ pub fn shim_tlv_get_addr(desc: *TlvDescriptor) callconv(.c) ?*anyopaque {
                 if (tpl.init_size > 0) _ = memcpy(buf, src, tpl.init_size);
             }
             _ = pthread_setspecific(tpl.pthread_key, buf);
+            if (shim_log_enabled) {
+                const q: [*]const usize = @ptrCast(@alignCast(buf));
+                std.debug.print("[tlv] key={d} off=0x{x} buf=0x{x} w0=0x{x} w1=0x{x} w2=0x{x} w3=0x{x}\n", .{ desc.key, desc.offset, @intFromPtr(buf), q[0], q[1], q[2], q[3] });
+            }
             return @ptrFromInt(@intFromPtr(buf) + desc.offset);
         }
     }
