@@ -135,6 +135,18 @@ else
     bad "wget missing from corpus"
 fi
 
+# 11. ripgrep: Rust runtime (TLS/dtors, thread naming) up to its banner.
+RG="$CORPUS/ripgrep/14.1.0/bin/rg"
+if [ -x "$RG" ]; then
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$RG" --version)"
+    case "$out" in
+        *"ripgrep 14.1.0"*) ok "rg --version: ripgrep 14.1.0" ;;
+        *)                  bad "rg --version: $out" ;;
+    esac
+else
+    bad "rg missing from corpus"
+fi
+
 # 10. wget end-to-end: fetch a file from a local HTTP server (sockets +
 # getaddrinfo + Darwin addrinfo layout).
 if [ -x "$WGET" ] && command -v python3 >/dev/null; then
@@ -150,13 +162,13 @@ if [ -x "$WGET" ] && command -v python3 >/dev/null; then
     [ "$body" = "wins-macho-http-ok" ] && ok "wget HTTP GET (local server)" || bad "wget HTTP GET: $body"
 fi
 
-# 11. tree: directory listing and --version both exit 0.
+# 12. tree: directory listing and --version both exit 0.
 ./zig-out/bin/wins_macho --quiet --no-evidence "$TREE" -L 1 "$CORPUS/tree" >/dev/null 2>&1 &&
     ok "tree -L 1" || bad "tree -L 1"
 ./zig-out/bin/wins_macho --quiet --no-evidence "$TREE" --version >/dev/null 2>&1 &&
     ok "tree --version" || bad "tree --version"
 
-# 12. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
+# 13. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
 if [ -n "$ORACLE" ]; then
     line="$(./zig-out/bin/wins_macho_diff --loader ./zig-out/bin/wins_macho --macho "$SQLITE3" \
         --oracle "$ORACLE" --mode sql --iterations 100 --seed 20261201 :memory: 2>&1 | tail -1)"

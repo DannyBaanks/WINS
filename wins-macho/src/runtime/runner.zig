@@ -85,6 +85,24 @@ pub fn runTarget(allocator: std.mem.Allocator, io: std.Io, opts: RunOptions) !c_
 
     try dyld.loadGraph(mapped);
     tracer.record(.DYLIB_GRAPH_READY, "images={d} deps={d}", .{ dyld.images.items.len, dyld.deps.items.len });
+    {
+        var ranges: [16]signals.ImageRange = undefined;
+        var n: usize = 0;
+        for (dyld.images.items) |img| {
+            if (n >= ranges.len) break;
+            var lo: usize = std.math.maxInt(usize);
+            var hi: usize = 0;
+            for (img.mappings) |m| {
+                if (m.skipped_pagezero or m.vmsize == 0) continue;
+                lo = @min(lo, m.actual_address);
+                hi = @max(hi, m.actual_address + @as(usize, @intCast(m.vmsize)));
+            }
+            if (hi <= lo) continue;
+            ranges[n] = .{ .start = lo, .end = hi, .name = std.fs.path.basename(img.path) };
+            n += 1;
+        }
+        signals.registerImageRanges(ranges[0..n]);
+    }
 
     dyld.applyFixupsAndBind() catch |err| {
         if (opts.write_evidence) {

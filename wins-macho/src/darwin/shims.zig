@@ -598,9 +598,16 @@ fn shim_freopen(path: ?[*:0]const u8, mode: [*:0]const u8, stream: *anyopaque) c
 
 fn shim_fclose(stream: *anyopaque) callconv(.c) c_int {
     if (asDarwinFile(stream)) |df| {
+        // Closing the Darwin std streams would leave glibc's own exit-time
+        // flush pointing at a destroyed FILE (rg crashed only when stdout was
+        // a pipe, i.e. buffered). Flush and keep the stream alive.
+        if (df.is_std != 0) {
+            if (df.linux_fp) |lfp| _ = fflush(lfp);
+            return 0;
+        }
         const rc = if (df.linux_fp) |lfp| fclose(lfp) else 0;
         df.linux_fp = null;
-        if (df.is_std == 0) free(stream);
+        free(stream);
         return rc;
     }
     return fclose(stream);
@@ -1324,7 +1331,12 @@ fn shim_dyld_get_image_vmaddr_slide(idx: u32) callconv(.c) isize {
 
 fn shim_tlv_atexit(func: *const fn (?*anyopaque) callconv(.c) void, arg: ?*anyopaque) callconv(.c) void {
     record("__tlv_atexit");
-    _ = __cxa_thread_atexit_impl(func, arg, null);
+    // glibc's __cxa_thread_atexit_impl keys destructors by a DSO handle and
+    // crashed rg at exit when handed ours. The destructor is queued in the
+    // same LIFO list as __cxa_atexit and run from runMachoAtexitHandlers.
+    _ = pthread_mutex_lock(&macho_atexit_mutex);
+    defer _ = pthread_mutex_unlock(&macho_atexit_mutex);
+    macho_atexit_fns.append(std.heap.c_allocator, .{ .fn_cxa = func, .arg = arg }) catch {};
 }
 
 var darwin_passwd_out: DarwinPasswd = undefined;
@@ -1903,6 +1915,19 @@ fn shim_setsockopt(fd: c_int, level: c_int, name: c_int, val: ?*const anyopaque,
     // SO_NOSIGPIPE exists only on Darwin; ignoring it is the documented effect.
     if (level == 0xffff and name == 0x1022) return 0;
     return setsockopt(fd, level, name, val, len);
+}
+
+// Darwin's pthread_{set,get}name_np act on the CURRENT thread (they have no
+// pthread_t argument); glibc's take one. Passing one through shifts the
+// arguments and crashes. These wrappers insert pthread_self().
+fn shim_pthread_setname_np(name: [*:0]const u8) callconv(.c) c_int {
+    record("_pthread_setname_np");
+    return pthread_setname_np(pthread_self(), name);
+}
+
+fn shim_pthread_getname_np(buf: [*]u8, len: usize) callconv(.c) c_int {
+    record("_pthread_getname_np");
+    return pthread_getname_np(pthread_self(), buf, len);
 }
 
 fn shim_pthread_sigmask(how: c_int, dset: ?*const u32, doset: ?*u32) callconv(.c) c_int {
@@ -4211,8 +4236,8 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_pthread_attr_getdetachstate", .linux_equiv = "libc:pthread_attr_getdetachstate", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_attr_getdetachstate) },
         .{ .darwin_symbol = "_pthread_attr_setstacksize", .linux_equiv = "libc:pthread_attr_setstacksize", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_attr_setstacksize) },
         .{ .darwin_symbol = "_pthread_detach", .linux_equiv = "libc:pthread_detach", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_detach) },
-        .{ .darwin_symbol = "_pthread_setname_np", .linux_equiv = "libc:pthread_setname_np", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_setname_np) },
-        .{ .darwin_symbol = "_pthread_getname_np", .linux_equiv = "libc:pthread_getname_np", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_getname_np) },
+        .{ .darwin_symbol = "_pthread_setname_np", .linux_equiv = "libc:pthread_setname_np(pthread_self)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_setname_np) },
+        .{ .darwin_symbol = "_pthread_getname_np", .linux_equiv = "libc:pthread_getname_np(pthread_self)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_getname_np) },
         .{ .darwin_symbol = "_pthread_get_stackaddr_np", .linux_equiv = "libc:pthread_getattr_np(stack base)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_get_stackaddr_np) },
         .{ .darwin_symbol = "_pthread_get_stacksize_np", .linux_equiv = "libc:pthread_getattr_np(stack size)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_get_stacksize_np) },
         .{ .darwin_symbol = "_close$NOCANCEL", .linux_equiv = "libc:close", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shim_close) },
