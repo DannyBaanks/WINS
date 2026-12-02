@@ -4472,6 +4472,57 @@ pub fn translateDarwinOpenFlags(darwin_flags: c_int) c_int {
 
 pub var brew_prefix: ?[]const u8 = null;
 
+const DirEnt = extern struct {
+    d_ino: u64,
+    d_off: i64,
+    d_reclen: u16,
+    d_type: u8,
+    d_name: [256]u8,
+};
+extern "c" fn opendir(path: [*:0]const u8) ?*anyopaque;
+extern "c" fn readdir(dirp: *anyopaque) ?*const DirEnt;
+extern "c" fn closedir(dirp: *anyopaque) c_int;
+
+const OptEntry = struct { formula: []const u8, version: []const u8 };
+var opt_entries: [32]OptEntry = undefined;
+var opt_n: usize = 0;
+
+fn nameFromEnt(e: *const DirEnt) []const u8 {
+    const raw = &e.d_name;
+    var n: usize = 0;
+    while (n < raw.len and raw[n] != 0) : (n += 1) {}
+    return raw[0..n];
+}
+
+fn indexBottleDirs(root: []const u8) void {
+    opt_n = 0;
+    var root_buf: [1024]u8 = undefined;
+    if (root.len + 1 >= root_buf.len) return;
+    @memcpy(root_buf[0..root.len], root);
+    root_buf[root.len] = 0;
+    const dr = opendir(@ptrCast(&root_buf)) orelse return;
+    defer _ = closedir(dr);
+    while (readdir(dr)) |ent| {
+        const name = nameFromEnt(ent);
+        if (name.len == 0 or name[0] == '.' or std.mem.eql(u8, name, "lib")) continue;
+        var path_buf: [1024]u8 = undefined;
+        const path = std.fmt.bufPrintZ(&path_buf, "{s}/{s}", .{ root, name }) catch continue;
+        const sub = opendir(path.ptr) orelse continue;
+        defer _ = closedir(sub);
+        while (readdir(sub)) |se| {
+            const vname = nameFromEnt(se);
+            if (vname.len == 0 or vname[0] < '0' or vname[0] > '9') continue;
+            const fcopy = std.heap.c_allocator.dupe(u8, name) catch break;
+            const vcopy = std.heap.c_allocator.dupe(u8, vname) catch break;
+            if (opt_n < opt_entries.len) {
+                opt_entries[opt_n] = .{ .formula = fcopy, .version = vcopy };
+                opt_n += 1;
+            }
+            break;
+        }
+    }
+}
+
 pub fn initStdStreams() void {
     libcxx.initStdStreams();
 }
@@ -4479,6 +4530,7 @@ pub fn initStdStreams() void {
 pub fn setBrewPrefix(root: []const u8) void {
     const copy = std.heap.c_allocator.dupe(u8, root) catch return;
     brew_prefix = copy;
+    indexBottleDirs(root);
 }
 
 threadlocal var brew_path_buf: [1024]u8 = undefined;
@@ -4488,6 +4540,33 @@ threadlocal var brew_path_buf: [1024]u8 = undefined;
 fn rewriteBrewPath(pathz: [*:0]const u8) [*:0]const u8 {
     const root = brew_prefix orelse return pathz;
     const p = std.mem.span(pathz);
+    if (std.mem.startsWith(u8, p, "/usr/local/opt/")) {
+        const rest = p["/usr/local/opt/".len..];
+        const slash = std.mem.indexOfScalar(u8, rest, '/') orelse rest.len;
+        const formula = rest[0..slash];
+        const tail = rest[slash..];
+        for (opt_entries[0..opt_n]) |e| {
+            if (!std.mem.eql(u8, e.formula, formula)) continue;
+            const total = root.len + 1 + e.formula.len + 1 + e.version.len + tail.len;
+            if (total >= brew_path_buf.len) return pathz;
+            var off: usize = 0;
+            @memcpy(brew_path_buf[off .. off + root.len], root);
+            off += root.len;
+            brew_path_buf[off] = '/';
+            off += 1;
+            @memcpy(brew_path_buf[off .. off + e.formula.len], e.formula);
+            off += e.formula.len;
+            brew_path_buf[off] = '/';
+            off += 1;
+            @memcpy(brew_path_buf[off .. off + e.version.len], e.version);
+            off += e.version.len;
+            @memcpy(brew_path_buf[off .. off + tail.len], tail);
+            off += tail.len;
+            brew_path_buf[off] = 0;
+            return @ptrCast(&brew_path_buf);
+        }
+        return pathz;
+    }
     const marker = "/usr/local/Cellar/";
     if (!std.mem.startsWith(u8, p, marker)) return pathz;
     const rest = p[marker.len..];
