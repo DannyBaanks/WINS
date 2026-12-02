@@ -357,9 +357,12 @@ pub const DyldContext = struct {
                     for (sites) |site| {
                         const addr = img.segOffsetToActual(site.seg_index, site.seg_offset) orelse return error.OutOfBounds;
                         if (site.rebase_type == types.REBASE_TYPE_POINTER) {
-                            const ptr: *u64 = @ptrFromInt(addr);
-                            const signed_val: i64 = @bitCast(ptr.*);
-                            ptr.* = @bitCast(signed_val + img.slide);
+                            // Byte-wise access: a misaligned site must not panic
+                            // the loader; the value is still a 64-bit pointer.
+                            const bytes: [*]u8 = @ptrFromInt(addr);
+                            const raw = std.mem.readInt(u64, bytes[0..8], .little);
+                            const signed_val: i64 = @bitCast(raw);
+                            std.mem.writeInt(u64, bytes[0..8], @bitCast(signed_val + img.slide), .little);
                         }
                     }
                 }

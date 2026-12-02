@@ -3582,9 +3582,18 @@ const native_lib_mappings = [_]NativeLibMapping{
     // OpenSSL 3 is cross-platform at the symbol level; both sides use 3.x.
     .{ .macho_base = "libssl.3.dylib", .linux_so = "libssl.so.3" },
     .{ .macho_base = "libcrypto.3.dylib", .linux_so = "libcrypto.so.3" },
+    .{ .macho_base = "libssh2.1.dylib", .linux_so = "libssh2.so.1" },
+    .{ .macho_base = "libidn2.0.dylib", .linux_so = "libidn2.so.0" },
+    .{ .macho_base = "libunistring.5.dylib", .linux_so = "libunistring.so.5" },
+    .{ .macho_base = "libldap.2.dylib", .linux_so = "libldap.so.2" },
+    .{ .macho_base = "liblber.2.dylib", .linux_so = "liblber.so.2" },
+    .{ .macho_base = "libsasl2.3.dylib", .linux_so = "libsasl2.so.2" },
+    .{ .macho_base = "libpsl.5.dylib", .linux_so = "libpsl.so.5" },
+    .{ .macho_base = "Kerberos", .linux_so = "libgssapi_krb5.so.2" },
+    .{ .macho_base = "libgssapi_krb5.2.dylib", .linux_so = "libgssapi_krb5.so.2" },
 };
 
-var native_lib_handles: [native_lib_mappings.len]?*anyopaque = .{ null, null, null, null, null };
+var native_lib_handles: [native_lib_mappings.len]?*anyopaque = .{ null, null, null, null, null, null, null, null, null, null, null, null, null, null };
 
 pub fn nativeLinuxLibraryForDylib(dylib_path: []const u8) ?[*:0]const u8 {
     const base = std.fs.path.basename(dylib_path);
@@ -4121,6 +4130,7 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_wcstombs", .linux_equiv = "libc:wcstombs", .status = .NATIVE_MAPPING, .address = @intFromPtr(&wcstombs) },
         .{ .darwin_symbol = "_btowc", .linux_equiv = "libc:btowc", .status = .NATIVE_MAPPING, .address = @intFromPtr(&btowc) },
         .{ .darwin_symbol = "_select$DARWIN_EXTSN", .linux_equiv = "libc:select(fd_set 128B)", .status = .NATIVE_MAPPING, .address = @intFromPtr(&select) },
+        .{ .darwin_symbol = "_select$1050", .linux_equiv = "libc:select(fd_set 128B)", .status = .NATIVE_MAPPING, .address = @intFromPtr(&select) },
         .{ .darwin_symbol = "_strncat", .linux_equiv = "libc:strncat", .status = .NATIVE_MAPPING, .address = @intFromPtr(&strncat) },
         .{ .darwin_symbol = "_tsearch", .linux_equiv = "libc:tsearch", .status = .NATIVE_MAPPING, .address = @intFromPtr(&tsearch) },
         .{ .darwin_symbol = "_tfind", .linux_equiv = "libc:tfind", .status = .NATIVE_MAPPING, .address = @intFromPtr(&tfind) },
@@ -4175,6 +4185,9 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_CFLocaleCopyPreferredLanguages", .linux_equiv = "corefoundation:env-lang", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFLocaleCopyPreferredLanguages) },
         .{ .darwin_symbol = "_CFPreferencesCopyAppValue", .linux_equiv = "corefoundation:no-prefs(null)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFPreferencesCopyAppValue) },
         .{ .darwin_symbol = "_kCFPreferencesCurrentApplication", .linux_equiv = "data:cf-string", .status = .REIMPLEMENTED, .address = @intFromPtr(&cf.kCFPreferencesCurrentApplicationValue) },
+        .{ .darwin_symbol = "_kCFAllocatorDefault", .linux_equiv = "data:cf-null-allocator", .status = .REIMPLEMENTED, .address = @intFromPtr(&cf.kCFAllocatorDefaultValue) },
+        .{ .darwin_symbol = "_kCFBooleanTrue", .linux_equiv = "data:cf-boolean", .status = .REIMPLEMENTED, .address = @intFromPtr(&cf.kCFBooleanTrueValue) },
+        .{ .darwin_symbol = "_kCFBooleanFalse", .linux_equiv = "data:cf-boolean", .status = .REIMPLEMENTED, .address = @intFromPtr(&cf.kCFBooleanFalseValue) },
         .{ .darwin_symbol = "_tcgetattr", .linux_equiv = "libc:tcgetattr(DarwinTermios)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_tcgetattr) },
         .{ .darwin_symbol = "_tcsetattr", .linux_equiv = "libc:tcsetattr(DarwinTermios)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_tcsetattr) },
         .{ .darwin_symbol = "_cfgetispeed", .linux_equiv = "reimplemented:baud", .status = .THIN_SHIM, .address = @intFromPtr(&shim_cfgetispeed) },
@@ -4614,6 +4627,8 @@ pub fn isDarwinSystemDylib(path: []const u8) bool {
         std.mem.startsWith(u8, path, "/usr/lib/libncurses") or
         std.mem.startsWith(u8, path, "/usr/lib/libz.") or
         std.mem.startsWith(u8, path, "/usr/lib/libiconv") or
+        std.mem.startsWith(u8, path, "/usr/lib/libresolv") or
+        std.mem.startsWith(u8, path, "/usr/lib/libcups") or
         std.mem.startsWith(u8, path, "/usr/lib/libcharset") or
         std.mem.indexOf(u8, path, "libreadline.") != null or
         std.mem.startsWith(u8, path, "/System/Library/");

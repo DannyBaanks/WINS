@@ -9,6 +9,12 @@ const std = @import("std");
 pub const CFTypeID = enum(usize) {
     string = 1,
     array = 2,
+    boolean = 3,
+};
+
+const CFBoolean = struct {
+    obj: Object,
+    value: bool,
 };
 
 const Object = struct {
@@ -124,6 +130,7 @@ pub fn release(p: ?*anyopaque) void {
             a.items.deinit(std.heap.c_allocator);
             std.heap.c_allocator.destroy(a);
         },
+        .boolean => {},
     }
 }
 
@@ -163,9 +170,21 @@ pub fn preferencesCopyAppValue(_: ?*anyopaque, _: ?*anyopaque) ?*anyopaque {
 
 // Data symbol `kCFPreferencesCurrentApplication` points at this variable.
 pub var kCFPreferencesCurrentApplicationValue: ?*anyopaque = null;
+// CF APIs accept NULL for the default allocator.
+pub var kCFAllocatorDefaultValue: ?*anyopaque = null;
+pub var kCFBooleanTrueValue: ?*anyopaque = null;
+pub var kCFBooleanFalseValue: ?*anyopaque = null;
+
+fn createBoolean(value: bool) ?*anyopaque {
+    const b = std.heap.c_allocator.create(CFBoolean) catch return null;
+    b.* = .{ .obj = .{ .type_id = .boolean, .refs = 1 }, .value = value };
+    return @ptrCast(b);
+}
 
 pub fn ensureInit() void {
     if (kCFPreferencesCurrentApplicationValue == null) {
         kCFPreferencesCurrentApplicationValue = CFString.create("kCFPreferencesCurrentApplication");
     }
+    if (kCFBooleanTrueValue == null) kCFBooleanTrueValue = createBoolean(true);
+    if (kCFBooleanFalseValue == null) kCFBooleanFalseValue = createBoolean(false);
 }
