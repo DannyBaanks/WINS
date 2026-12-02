@@ -105,10 +105,10 @@ fi
 # 7. nano: CoreFoundation locale path (libintl) + banner.
 NANO="$CORPUS/nano/8.0/bin/nano"
 if [ -x "$NANO" ]; then
-    banner="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$NANO" -V < /dev/null)"
+    banner="$(LC_ALL=C LANG=C "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$NANO" -V < /dev/null)"
     case "$banner" in
-        *"GNU nano, version 8.0"*) ok "nano -V: GNU nano 8.0" ;;
-        *)                         bad "nano -V: $banner" ;;
+        *"GNU nano, version 8.0"*|*"GNU nano 8.0"*) ok "nano -V: GNU nano 8.0" ;;
+        *)                                          bad "nano -V: $banner" ;;
     esac
 else
     bad "nano missing from corpus"
@@ -331,6 +331,23 @@ if [ -x "$MSGINIT" ]; then
         msginit*) ok "msginit --version: $(echo "$out" | head -1)" ;;
         *)        bad "msginit: $out" ;;
     esac
+    # Homebrew Cellar relocation: the project-id helper is exec'd by path.
+    MPOT="$TMP/x.pot"
+    MPO="$TMP/x.po"
+    cat > "$MPOT" <<'POT'
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "Hello"
+msgstr ""
+POT
+    "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$MSGINIT" -i "$MPOT" -o "$MPO" --no-translator >/dev/null 2>&1
+    if grep -q 'Project-Id-Version' "$MPO" 2>/dev/null; then
+        ok "msginit writes .po (Cellar helper relocated)"
+    else
+        bad "msginit did not produce a .po"
+    fi
 fi
 
 # 18. Differential fuzz: seeded SQL must match the oracle bit-for-bit.

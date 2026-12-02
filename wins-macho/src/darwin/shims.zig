@@ -1249,8 +1249,21 @@ fn ensureMutexInit(mutex: *anyopaque) void {
     if (is_darwin_sig(@atomicLoad(u32, sig_ptr, .acquire))) {
         _ = pthread_mutex_lock(&darwin_static_mutex_init_lock);
         if (is_darwin_sig(@atomicLoad(u32, sig_ptr, .monotonic))) {
+            // Apple libpthread static initializers encode the mutex type in the
+            // low nibble of the signature (types_internal.h):
+            //   ABA7 normal, ABA1 errorcheck, ABA2 recursive, ABA3 firstfit.
+            const darwin_sig = @atomicLoad(u32, sig_ptr, .monotonic);
+            const lx_type: c_int = switch (darwin_sig & 0xF) {
+                0x1 => 2, // ERRORCHECK
+                0x2 => 1, // RECURSIVE
+                else => 0, // NORMAL (incl. first-fit policy)
+            };
+            var attr: [64]u8 align(8) = .{0} ** 64;
+            _ = pthread_mutexattr_init(&attr);
+            _ = pthread_mutexattr_settype(&attr, lx_type);
             var tmp: [64]u8 align(8) = .{0} ** 64;
-            _ = pthread_mutex_init(&tmp, null);
+            _ = pthread_mutex_init(&tmp, &attr);
+            _ = pthread_mutexattr_destroy(&attr);
             const dst: *[64]u8 = @ptrCast(mutex);
             @memcpy(dst[4..64], tmp[4..64]);
             @atomicStore(u32, sig_ptr, std.mem.readInt(u32, tmp[0..4], .little), .release);

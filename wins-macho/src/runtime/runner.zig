@@ -239,7 +239,7 @@ pub fn runTarget(allocator: std.mem.Allocator, io: std.Io, opts: RunOptions) !c_
     shims.rt_dlsym_hook = &rtDlsym;
     // If the target lives in a Homebrew-style <root>/<formula>/<version>/bin/
     // layout, remember the root so /usr/local/Cellar paths can be redirected.
-    if (std.c.getenv("WINS_MACHO_BREW_RELOC") != null) {
+    if (std.c.getenv("WINS_MACHO_NO_BREW_RELOC") == null) {
         const bin_dir = std.fs.path.dirname(opts.target_path) orelse "";
         if (std.mem.eql(u8, std.fs.path.basename(bin_dir), "bin")) {
             const ver_dir = std.fs.path.dirname(bin_dir) orelse "";
