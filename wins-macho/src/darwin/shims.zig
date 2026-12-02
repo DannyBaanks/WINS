@@ -10,6 +10,8 @@ const swift_shim = @import("swift.zig");
 const dispatch_shim = @import("dispatch.zig");
 const libcxx = @import("libcxx.zig");
 const termios_shim = @import("termios.zig");
+const cf = @import("corefoundation.zig");
+const rwlock_shim = @import("rwlock.zig");
 const unwind_shim = @import("unwind.zig");
 const c_pwd = @cImport({
     @cInclude("pwd.h");
@@ -321,8 +323,25 @@ extern "c" fn madvise(addr: ?*anyopaque, len: usize, advice: c_int) c_int;
 extern "c" fn posix_madvise(addr: ?*anyopaque, len: usize, advice: c_int) c_int;
 extern "c" fn strcasestr(hay: [*:0]const u8, needle: [*:0]const u8) ?[*:0]u8;
 extern "c" fn strncasecmp(a: [*:0]const u8, b: [*:0]const u8, n: usize) c_int;
+extern "c" fn stpncpy(dst: [*]u8, src: [*:0]const u8, n: usize) [*]u8;
+extern "c" fn vasprintf(strp: *?[*:0]u8, fmt: [*:0]const u8, ap: *std.builtin.VaList) c_int;
+extern "c" fn execve(path: [*:0]const u8, argv: [*:null]const ?[*:0]const u8, envp: [*:null]const ?[*:0]const u8) c_int;
+extern "c" fn fchdir(fd: c_int) c_int;
+extern "c" fn mkdtemp(template: [*:0]u8) ?[*:0]u8;
 extern "c" fn getrlimit(resource: c_int, rlim: *anyopaque) c_int;
 extern "c" fn setrlimit(resource: c_int, rlim: *const anyopaque) c_int;
+extern "c" fn bsearch(key: ?*const anyopaque, base: ?*const anyopaque, nmemb: usize, size: usize, compar: *const fn (?*const anyopaque, ?*const anyopaque) callconv(.c) c_int) ?*anyopaque;
+extern "c" fn newlocale(mask: c_int, locale: [*:0]const u8, base: ?*anyopaque) ?*anyopaque;
+extern "c" fn freelocale(loc: ?*anyopaque) void;
+extern "c" fn mbrlen(s: ?[*]const u8, n: usize, ps: ?*anyopaque) usize;
+extern "c" fn wmemset(dst: [*]c_int, wc: c_int, n: usize) [*]c_int;
+extern "c" fn getgid() u32;
+extern "c" fn getegid() u32;
+extern "c" fn pthread_rwlock_init(lock: *anyopaque, attr: ?*const anyopaque) c_int;
+extern "c" fn pthread_rwlock_destroy(lock: *anyopaque) c_int;
+extern "c" fn pthread_rwlock_rdlock(lock: *anyopaque) c_int;
+extern "c" fn pthread_rwlock_wrlock(lock: *anyopaque) c_int;
+extern "c" fn pthread_rwlock_unlock(lock: *anyopaque) c_int;
 extern "c" var environ: [*c][*c]u8;
 
 // libm math functions (identical System V AMD64 ABI on Darwin & Linux)
@@ -480,7 +499,11 @@ fn syncMaybeDarwin(stream: ?*anyopaque) void {
     if (asDarwinFile(stream)) |df| syncDarwinFile(df);
 }
 
+pub var shim_log_enabled = false;
+
 pub fn initGlobals() void {
+    if (std.c.getenv("WINS_MACHO_SHIM_LOG")) |v| shim_log_enabled = v[0] != 0 and v[0] != '0';
+    cf.ensureInit();
     if (darwin_stdoutp == null) {
         darwin_stdout_file.linux_fp = fdopen(1, "w");
         syncDarwinFile(&darwin_stdout_file);
@@ -819,6 +842,7 @@ fn shim_swbuf(c: c_int, stream: *anyopaque) callconv(.c) c_int {
 
 fn record(sym: []const u8) void {
     stats.noteShim();
+    if (shim_log_enabled) std.debug.print("[shim] {s}\n", .{sym});
     if (trace.active_tracer) |t| {
         t.recordExternalCall(sym);
     }
@@ -1014,11 +1038,18 @@ fn shim_pthread_mutexattr_settype(attr: *anyopaque, darwin_type: c_int) callconv
 var darwin_static_mutex_init_lock: [64]u8 align(8) = .{0} ** 64;
 
 fn ensureMutexInit(mutex: *anyopaque) void {
-    // Handle Darwin static PTHREAD_MUTEX_INITIALIZER (0x32AAABA7) race-free
+    // Handle Darwin static mutex signatures race-free. Darwin uses
+    // 0x32AAABA7 for the initializer and 0x32AAABA2 in the unlocked state;
+    // glibc would read either as a locked word and wait forever.
     const sig_ptr: *u32 = @ptrCast(@alignCast(mutex));
-    if (@atomicLoad(u32, sig_ptr, .acquire) == 0x32AAABA7) {
+    const is_darwin_sig = struct {
+        fn f(w: u32) bool {
+            return (w & 0xFFFFFFF0) == 0x32AAABA0;
+        }
+    }.f;
+    if (is_darwin_sig(@atomicLoad(u32, sig_ptr, .acquire))) {
         _ = pthread_mutex_lock(&darwin_static_mutex_init_lock);
-        if (@atomicLoad(u32, sig_ptr, .monotonic) == 0x32AAABA7) {
+        if (is_darwin_sig(@atomicLoad(u32, sig_ptr, .monotonic))) {
             var tmp: [64]u8 align(8) = .{0} ** 64;
             _ = pthread_mutex_init(&tmp, null);
             const dst: *[64]u8 = @ptrCast(mutex);
@@ -1361,6 +1392,98 @@ fn shim_uname(buf: *anyopaque) callconv(.c) c_int {
         @memcpy(out[i * 256 .. i * 256 + n], f[0..n]);
     }
     return 0;
+}
+
+fn shim_rwlock_init(l: *anyopaque, a: ?*const anyopaque) callconv(.c) c_int {
+    record("_pthread_rwlock_init");
+    return rwlock_shim.init(l, a);
+}
+fn shim_rwlock_destroy(l: *anyopaque) callconv(.c) c_int {
+    record("_pthread_rwlock_destroy");
+    return rwlock_shim.destroy(l);
+}
+fn shim_rwlock_rdlock(l: *anyopaque) callconv(.c) c_int {
+    record("_pthread_rwlock_rdlock");
+    return rwlock_shim.rdlock(l);
+}
+fn shim_rwlock_wrlock(l: *anyopaque) callconv(.c) c_int {
+    record("_pthread_rwlock_wrlock");
+    return rwlock_shim.wrlock(l);
+}
+fn shim_rwlock_unlock(l: *anyopaque) callconv(.c) c_int {
+    record("_pthread_rwlock_unlock");
+    return rwlock_shim.unlock(l);
+}
+
+fn shim_memset_s(dst: [*]u8, smax: usize, value: c_int, n: usize) callconv(.c) c_int {
+    record("_memset_s");
+    if (n > smax) return 22; // EINVAL
+    @memset(dst[0..n], @truncate(@as(u32, @bitCast(value))));
+    return 0;
+}
+
+fn shim_issetugid() callconv(.c) c_int {
+    record("_issetugid");
+    return 0; // not running setuid/setgid
+}
+
+fn shim_getdtablesize() callconv(.c) c_int {
+    record("_getdtablesize");
+    var lim: [2]u64 = .{ 0, 0 };
+    // Linux RLIMIT_NOFILE is 7; the guest never passes the resource.
+    if (getrlimit(7, &lim) == 0 and lim[0] > 0) {
+        return if (lim[0] > std.math.maxInt(c_int)) std.math.maxInt(c_int) else @intCast(lim[0]);
+    }
+    return 256;
+}
+
+fn shim_CFArrayGetCount(a: ?*anyopaque) callconv(.c) c_long {
+    record("_CFArrayGetCount");
+    return cf.arrayGetCount(a);
+}
+fn shim_CFArrayGetValueAtIndex(a: ?*anyopaque, idx: c_long) callconv(.c) ?*anyopaque {
+    record("_CFArrayGetValueAtIndex");
+    return cf.arrayGetValueAtIndex(a, idx);
+}
+fn shim_CFGetTypeID(o: ?*anyopaque) callconv(.c) usize {
+    record("_CFGetTypeID");
+    return cf.getTypeID(o);
+}
+fn shim_CFStringGetTypeID() callconv(.c) usize {
+    record("_CFStringGetTypeID");
+    return cf.stringGetTypeID();
+}
+fn shim_CFStringGetCString(o: ?*anyopaque, buf: ?[*]u8, size: c_long, enc: u32) callconv(.c) u8 {
+    record("_CFStringGetCString");
+    return cf.stringGetCString(o, buf, size, enc);
+}
+fn shim_CFRelease(o: ?*anyopaque) callconv(.c) void {
+    record("_CFRelease");
+    cf.release(o);
+}
+fn shim_CFRetain(o: ?*anyopaque) callconv(.c) ?*anyopaque {
+    record("_CFRetain");
+    return cf.retain(o);
+}
+fn shim_CFLocaleCopyPreferredLanguages() callconv(.c) ?*anyopaque {
+    record("_CFLocaleCopyPreferredLanguages");
+    return cf.localeCopyPreferredLanguages();
+}
+fn shim_CFPreferencesCopyAppValue(k: ?*anyopaque, app: ?*anyopaque) callconv(.c) ?*anyopaque {
+    record("_CFPreferencesCopyAppValue");
+    return cf.preferencesCopyAppValue(k, app);
+}
+fn shim_querylocale(mask: c_int, loc: ?*anyopaque) callconv(.c) [*:0]const u8 {
+    record("_querylocale");
+    _ = mask;
+    _ = loc;
+    const env = std.c.getenv("LC_ALL") orelse std.c.getenv("LANG") orelse return "C";
+    return @ptrCast(env);
+}
+fn shim_libiconv_set_relocation_prefix(orig: ?[*:0]const u8, curr: ?[*:0]const u8) callconv(.c) void {
+    record("_libiconv_set_relocation_prefix");
+    _ = orig;
+    _ = curr;
 }
 
 fn shim_tcgetattr(fd: c_int, out: *termios_shim.DarwinTermios) callconv(.c) c_int {
@@ -3420,8 +3543,40 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_posix_madvise", .linux_equiv = "libc:posix_madvise", .status = .NATIVE_MAPPING, .address = @intFromPtr(&posix_madvise) },
         .{ .darwin_symbol = "_strcasestr", .linux_equiv = "libc:strcasestr", .status = .NATIVE_MAPPING, .address = @intFromPtr(&strcasestr) },
         .{ .darwin_symbol = "_strncasecmp", .linux_equiv = "libc:strncasecmp", .status = .NATIVE_MAPPING, .address = @intFromPtr(&strncasecmp) },
+        .{ .darwin_symbol = "_stpncpy", .linux_equiv = "libc:stpncpy", .status = .NATIVE_MAPPING, .address = @intFromPtr(&stpncpy) },
+        .{ .darwin_symbol = "_vasprintf", .linux_equiv = "libc:vasprintf", .status = .NATIVE_MAPPING, .address = @intFromPtr(&vasprintf) },
+        .{ .darwin_symbol = "_execve", .linux_equiv = "libc:execve", .status = .NATIVE_MAPPING, .address = @intFromPtr(&execve) },
+        .{ .darwin_symbol = "_fchdir", .linux_equiv = "libc:fchdir", .status = .NATIVE_MAPPING, .address = @intFromPtr(&fchdir) },
+        .{ .darwin_symbol = "_mkdtemp", .linux_equiv = "libc:mkdtemp", .status = .NATIVE_MAPPING, .address = @intFromPtr(&mkdtemp) },
         .{ .darwin_symbol = "_getrlimit", .linux_equiv = "libc:getrlimit(rlimit 2x64)", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getrlimit) },
+        .{ .darwin_symbol = "_getdtablesize", .linux_equiv = "libc:getrlimit(RLIMIT_NOFILE)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_getdtablesize) },
+        .{ .darwin_symbol = "_issetugid", .linux_equiv = "reimplemented:0", .status = .THIN_SHIM, .address = @intFromPtr(&shim_issetugid) },
+        .{ .darwin_symbol = "_memset_s", .linux_equiv = "reimplemented:annex-k", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_memset_s) },
         .{ .darwin_symbol = "_setrlimit", .linux_equiv = "libc:setrlimit(rlimit 2x64)", .status = .NATIVE_MAPPING, .address = @intFromPtr(&setrlimit) },
+        .{ .darwin_symbol = "_bsearch", .linux_equiv = "libc:bsearch", .status = .NATIVE_MAPPING, .address = @intFromPtr(&bsearch) },
+        .{ .darwin_symbol = "_newlocale", .linux_equiv = "libc:newlocale", .status = .NATIVE_MAPPING, .address = @intFromPtr(&newlocale) },
+        .{ .darwin_symbol = "_freelocale", .linux_equiv = "libc:freelocale", .status = .NATIVE_MAPPING, .address = @intFromPtr(&freelocale) },
+        .{ .darwin_symbol = "_querylocale", .linux_equiv = "reimplemented:env-locale", .status = .THIN_SHIM, .address = @intFromPtr(&shim_querylocale) },
+        .{ .darwin_symbol = "_mbrlen", .linux_equiv = "libc:mbrlen", .status = .NATIVE_MAPPING, .address = @intFromPtr(&mbrlen) },
+        .{ .darwin_symbol = "_wmemset", .linux_equiv = "libc:wmemset", .status = .NATIVE_MAPPING, .address = @intFromPtr(&wmemset) },
+        .{ .darwin_symbol = "_getgid", .linux_equiv = "libc:getgid", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getgid) },
+        .{ .darwin_symbol = "_getegid", .linux_equiv = "libc:getegid", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getegid) },
+        .{ .darwin_symbol = "_pthread_rwlock_init", .linux_equiv = "libc:pthread_rwlock_init", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shim_rwlock_init) },
+        .{ .darwin_symbol = "_pthread_rwlock_destroy", .linux_equiv = "libc:pthread_rwlock_destroy", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shim_rwlock_destroy) },
+        .{ .darwin_symbol = "_pthread_rwlock_rdlock", .linux_equiv = "libc:pthread_rwlock_rdlock", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shim_rwlock_rdlock) },
+        .{ .darwin_symbol = "_pthread_rwlock_wrlock", .linux_equiv = "libc:pthread_rwlock_wrlock", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shim_rwlock_wrlock) },
+        .{ .darwin_symbol = "_pthread_rwlock_unlock", .linux_equiv = "libc:pthread_rwlock_unlock", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shim_rwlock_unlock) },
+        .{ .darwin_symbol = "_libiconv_set_relocation_prefix", .linux_equiv = "noop:table-based", .status = .THIN_SHIM, .address = @intFromPtr(&shim_libiconv_set_relocation_prefix) },
+        .{ .darwin_symbol = "_CFArrayGetCount", .linux_equiv = "corefoundation:array", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFArrayGetCount) },
+        .{ .darwin_symbol = "_CFArrayGetValueAtIndex", .linux_equiv = "corefoundation:array", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFArrayGetValueAtIndex) },
+        .{ .darwin_symbol = "_CFGetTypeID", .linux_equiv = "corefoundation:typeid", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFGetTypeID) },
+        .{ .darwin_symbol = "_CFStringGetTypeID", .linux_equiv = "corefoundation:typeid", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFStringGetTypeID) },
+        .{ .darwin_symbol = "_CFStringGetCString", .linux_equiv = "corefoundation:utf8", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFStringGetCString) },
+        .{ .darwin_symbol = "_CFRelease", .linux_equiv = "corefoundation:refcount", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFRelease) },
+        .{ .darwin_symbol = "_CFRetain", .linux_equiv = "corefoundation:refcount", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFRetain) },
+        .{ .darwin_symbol = "_CFLocaleCopyPreferredLanguages", .linux_equiv = "corefoundation:env-lang", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFLocaleCopyPreferredLanguages) },
+        .{ .darwin_symbol = "_CFPreferencesCopyAppValue", .linux_equiv = "corefoundation:no-prefs(null)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFPreferencesCopyAppValue) },
+        .{ .darwin_symbol = "_kCFPreferencesCurrentApplication", .linux_equiv = "data:cf-string", .status = .REIMPLEMENTED, .address = @intFromPtr(&cf.kCFPreferencesCurrentApplicationValue) },
         .{ .darwin_symbol = "_tcgetattr", .linux_equiv = "libc:tcgetattr(DarwinTermios)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_tcgetattr) },
         .{ .darwin_symbol = "_tcsetattr", .linux_equiv = "libc:tcsetattr(DarwinTermios)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_tcsetattr) },
         .{ .darwin_symbol = "_cfgetispeed", .linux_equiv = "reimplemented:baud", .status = .THIN_SHIM, .address = @intFromPtr(&shim_cfgetispeed) },

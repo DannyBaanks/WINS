@@ -102,13 +102,34 @@ else
     bad "less missing from corpus"
 fi
 
-# 7. tree: directory listing and --version both exit 0.
+# 7. nano: CoreFoundation locale path (libintl) + banner.
+NANO="$CORPUS/nano/8.0/bin/nano"
+if [ -x "$NANO" ]; then
+    banner="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$NANO" -V < /dev/null)"
+    case "$banner" in
+        *"GNU nano, version 8.0"*) ok "nano -V: GNU nano 8.0" ;;
+        *)                         bad "nano -V: $banner" ;;
+    esac
+else
+    bad "nano missing from corpus"
+fi
+
+# 8. envsubst: libintl + CoreFoundation array/string path.
+ENVSUBST="$CORPUS/gettext/0.22.5/bin/envsubst"
+if [ -x "$ENVSUBST" ]; then
+    out="$(printf 'v=$A\n' | A=hello "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$ENVSUBST")"
+    [ "$out" = "v=hello" ] && ok "envsubst v=\$A -> v=hello" || bad "envsubst output: $out"
+else
+    bad "envsubst missing from corpus"
+fi
+
+# 9. tree: directory listing and --version both exit 0.
 ./zig-out/bin/wins_macho --quiet --no-evidence "$TREE" -L 1 "$CORPUS/tree" >/dev/null 2>&1 &&
     ok "tree -L 1" || bad "tree -L 1"
 ./zig-out/bin/wins_macho --quiet --no-evidence "$TREE" --version >/dev/null 2>&1 &&
     ok "tree --version" || bad "tree --version"
 
-# 8. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
+# 10. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
 if [ -n "$ORACLE" ]; then
     line="$(./zig-out/bin/wins_macho_diff --loader ./zig-out/bin/wins_macho --macho "$SQLITE3" \
         --oracle "$ORACLE" --mode sql --iterations 100 --seed 20261201 :memory: 2>&1 | tail -1)"
