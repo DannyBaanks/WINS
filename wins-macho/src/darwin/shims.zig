@@ -268,6 +268,9 @@ extern "c" fn gethostbyaddr(addr: ?*const anyopaque, len: u32, af: c_int) ?*anyo
 extern "c" fn inet_addr(cp: [*:0]const u8) u32;
 extern "c" fn times(buf: ?*anyopaque) c_long;
 extern "c" fn getgrgid_r(gid: u32, grp: *anyopaque, buf: [*]u8, buflen: usize, result: *?*anyopaque) c_int;
+extern "c" fn getlogin() ?[*:0]u8;
+extern "c" fn inet_ntoa(addr: u32) ?[*:0]u8;
+extern "c" fn getsid(pid: c_int) c_int;
 extern "c" fn getnameinfo(addr: ?*const anyopaque, addrlen: u32, host: ?[*]u8, hostlen: u32, serv: ?[*]u8, servlen: u32, flags: c_int) c_int;
 extern "c" fn wait4(pid: c_int, status: ?*c_int, options: c_int, usage: ?*anyopaque) c_int;
 extern "c" fn pthread_attr_getstacksize(attr: *anyopaque, out: *usize) c_int;
@@ -378,8 +381,11 @@ extern "c" fn munmap(addr: ?*anyopaque, len: usize) c_int;
 extern "c" fn backtrace(buffer: [*]?*anyopaque, size: c_int) c_int;
 extern "c" fn backtrace_symbols(buffer: [*]const ?*anyopaque, size: c_int) ?[*][*:0]u8;
 extern "c" fn getopt_long(argc: c_int, argv: [*c]const [*c]u8, optstring: [*:0]const u8, longopts: ?*const anyopaque, longindex: ?*c_int) c_int;
+extern "c" fn getopt(argc: c_int, argv: [*c]const [*c]u8, optstring: [*:0]const u8) c_int;
 extern "c" var optind: c_int;
 extern "c" var optarg: ?[*:0]u8;
+extern "c" var opterr: c_int;
+extern "c" var optopt: c_int;
 extern "c" fn dlopen(filename: ?[*:0]const u8, flags: c_int) ?*anyopaque;
 extern "c" fn dlsym(handle: ?*anyopaque, symbol: [*:0]const u8) ?*anyopaque;
 extern "c" fn select(nfds: c_int, r: ?*anyopaque, w: ?*anyopaque, e: ?*anyopaque, timeout: ?*anyopaque) c_int;
@@ -1498,6 +1504,36 @@ var darwin_passwd_out: DarwinPasswd = undefined;
 fn shim_getentropy(buf: *anyopaque, len: usize) callconv(.c) c_int {
     record("_getentropy");
     return getentropy(buf, len);
+}
+
+fn shim_getpwnam(name: [*:0]const u8) callconv(.c) ?*DarwinPasswd {
+    record("_getpwnam");
+    var buf: [1024]u8 = undefined;
+    var res: ?*anyopaque = null;
+    if (getpwnam_r(name, &linux_passwd_tmp, &buf, buf.len, &res) != 0 or res == null) return null;
+    var out: ?*anyopaque = null;
+    fillDarwinPasswd(res, &out);
+    return if (out) |p2| @ptrCast(@alignCast(p2)) else null;
+}
+
+fn shim_getlogin() callconv(.c) ?[*:0]u8 {
+    record("_getlogin");
+    return getlogin();
+}
+
+fn shim_inet_ntoa(addr: u32) callconv(.c) ?[*:0]u8 {
+    record("_inet_ntoa");
+    return inet_ntoa(addr);
+}
+
+fn shim_proc_pidinfo(_: c_int, _: c_int, _: u64, _: ?*anyopaque, _: c_int) callconv(.c) c_int {
+    record("_proc_pidinfo");
+    return 0; // no kernel process info; callers must handle 0 bytes
+}
+
+fn shim_getttynam(_: c_int) callconv(.c) ?*anyopaque {
+    record("_getttynam");
+    return null; // no /etc/ttys table on Linux; callers must handle NULL
 }
 
 fn fillDarwinPasswd(lx: ?*anyopaque, result: *?*anyopaque) void {
@@ -4235,6 +4271,7 @@ const native_lib_mappings = [_]NativeLibMapping{
     .{ .macho_base = "libz.1.dylib", .linux_so = "libz.so.1" },
     .{ .macho_base = "liblzma.5.dylib", .linux_so = "liblzma.so.5" },
     .{ .macho_base = "liblz4.1.dylib", .linux_so = "liblz4.so.1" },
+    .{ .macho_base = "libbz2.1.0.dylib", .linux_so = "libbz2.so.1.0" },
     // OpenSSL 3 is cross-platform at the symbol level; both sides use 3.x.
     .{ .macho_base = "libssl.3.dylib", .linux_so = "libssl.so.3" },
     .{ .macho_base = "libcrypto.3.dylib", .linux_so = "libcrypto.so.3" },
@@ -4249,7 +4286,7 @@ const native_lib_mappings = [_]NativeLibMapping{
     .{ .macho_base = "libgssapi_krb5.2.dylib", .linux_so = "libgssapi_krb5.so.2" },
 };
 
-var native_lib_handles: [native_lib_mappings.len]?*anyopaque = .{ null, null, null, null, null, null, null, null, null, null, null, null, null, null };
+var native_lib_handles: [native_lib_mappings.len]?*anyopaque = .{ null, null, null, null, null, null, null, null, null, null, null, null, null, null, null };
 
 pub fn nativeLinuxLibraryForDylib(dylib_path: []const u8) ?[*:0]const u8 {
     const base = std.fs.path.basename(dylib_path);
@@ -4530,6 +4567,11 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_fgetc", .linux_equiv = "libc:fgetc(DarwinFile)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_fgetc) },
         .{ .darwin_symbol = "_getc", .linux_equiv = "libc:fgetc(DarwinFile)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_fgetc) },
         .{ .darwin_symbol = "_getchar", .linux_equiv = "libc:fgetc(stdin)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_getchar) },
+        .{ .darwin_symbol = "_getopt", .linux_equiv = "libc:getopt", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getopt) },
+        .{ .darwin_symbol = "_optarg", .linux_equiv = "data:glibc-optarg", .status = .NATIVE_MAPPING, .address = @intFromPtr(&optarg) },
+        .{ .darwin_symbol = "_optind", .linux_equiv = "data:glibc-optind", .status = .NATIVE_MAPPING, .address = @intFromPtr(&optind) },
+        .{ .darwin_symbol = "_opterr", .linux_equiv = "data:glibc-opterr", .status = .NATIVE_MAPPING, .address = @intFromPtr(&opterr) },
+        .{ .darwin_symbol = "_optopt", .linux_equiv = "data:glibc-optopt", .status = .NATIVE_MAPPING, .address = @intFromPtr(&optopt) },
         .{ .darwin_symbol = "_getopt_long", .linux_equiv = "libc:getopt_long", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getopt_long) },
         .{ .darwin_symbol = "_optind", .linux_equiv = "data:optind", .status = .NATIVE_MAPPING, .address = @intFromPtr(&optind) },
         .{ .darwin_symbol = "_optarg", .linux_equiv = "data:optarg", .status = .NATIVE_MAPPING, .address = @intFromPtr(&optarg) },
@@ -4824,6 +4866,12 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_getlogin_r", .linux_equiv = "libc:getlogin_r", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shim_getlogin_r) },
         .{ .darwin_symbol = "_getentropy", .linux_equiv = "libc:getentropy", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shim_getentropy) },
         .{ .darwin_symbol = "_getpwnam_r", .linux_equiv = "libc:getpwnam_r(DarwinPasswd)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_getpwnam_r) },
+        .{ .darwin_symbol = "_getpwnam", .linux_equiv = "libc:getpwnam(DarwinPasswd)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_getpwnam) },
+        .{ .darwin_symbol = "_getlogin", .linux_equiv = "libc:getlogin", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shim_getlogin) },
+        .{ .darwin_symbol = "_getsid", .linux_equiv = "libc:getsid", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getsid) },
+        .{ .darwin_symbol = "_inet_ntoa", .linux_equiv = "libc:inet_ntoa", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shim_inet_ntoa) },
+        .{ .darwin_symbol = "_getttynam", .linux_equiv = "stub:null", .status = .THIN_SHIM, .address = @intFromPtr(&shim_getttynam) },
+        .{ .darwin_symbol = "_proc_pidinfo", .linux_equiv = "stub:0", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_proc_pidinfo) },
         .{ .darwin_symbol = "_getpwuid_r", .linux_equiv = "libc:getpwuid_r(DarwinPasswd)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_getpwuid_r) },
         .{ .darwin_symbol = "_mkstemps", .linux_equiv = "libc:mkstemps", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shim_mkstemps) },
         .{ .darwin_symbol = "_mprotect", .linux_equiv = "libc:mprotect", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shim_mprotect) },

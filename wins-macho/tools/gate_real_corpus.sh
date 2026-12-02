@@ -305,7 +305,25 @@ else
     echo "SKIP  go (toolchain not installed)"
 fi
 
-# 16. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
+# 16. two more corpus binaries: pcre2grep and ncurses tset.
+PCRE2GREP="$CORPUS/pcre2/10.44/bin/pcre2grep"
+if [ -x "$PCRE2GREP" ]; then
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PCRE2GREP" --version)"
+    case "$out" in
+        *"pcre2grep version 10.44"*) ok "pcre2grep --version" ;;
+        *)                           bad "pcre2grep: $out" ;;
+    esac
+fi
+TSET="$CORPUS/ncurses/6.5/bin/tset"
+if [ -x "$TSET" ]; then
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$TSET" -V < /dev/null 2>/dev/null)"
+    case "$out" in
+        *"ncurses 6.5"*) ok "tset -V" ;;
+        *)               bad "tset: $out" ;;
+    esac
+fi
+
+# 17. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
 if [ -n "$ORACLE" ]; then
     line="$(./zig-out/bin/wins_macho_diff --loader ./zig-out/bin/wins_macho --macho "$SQLITE3" \
         --oracle "$ORACLE" --mode sql --iterations 100 --seed 20261201 :memory: 2>&1 | tail -1)"
