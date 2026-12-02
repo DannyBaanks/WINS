@@ -2622,57 +2622,169 @@ fn shim_readdir_r(dirp: ?*anyopaque, entry: ?*fs_shim.DarwinDirent64, result: ?*
     return 0;
 }
 
-fn shim_psattr_init(a: *anyopaque) callconv(.c) c_int {
+const SpawnAttr = struct { flags: c_short = 0, pgroup: c_int = 0 };
+const SpawnDup2 = struct { fd: c_int, newfd: c_int };
+const SpawnActions = struct { ops: [16]SpawnDup2 = undefined, n: usize = 0 };
+
+// Apple: posix_spawnattr_t / posix_spawn_file_actions_t are `*mut c_void`
+// handles; the shims allocate their own objects behind the handle.
+fn shim_psattr_init(a: *?*anyopaque) callconv(.c) c_int {
     record("_posix_spawnattr_init");
-    const bytes: [*]u8 = @ptrCast(a);
-    @memset(bytes[0..64], 0); // Darwin spawnattr is small; zero what we can
+    const obj = std.heap.c_allocator.create(SpawnAttr) catch return 12;
+    obj.* = .{};
+    a.* = @as(?*anyopaque, @ptrCast(obj));
     return 0;
 }
-fn shim_psattr_destroy(_: *anyopaque) callconv(.c) c_int {
+fn shim_psattr_destroy(a: *?*anyopaque) callconv(.c) c_int {
     record("_posix_spawnattr_destroy");
+    if (a.*) |p| {
+        std.heap.c_allocator.destroy(@as(*SpawnAttr, @ptrCast(@alignCast(p))));
+        a.* = null;
+    }
     return 0;
 }
-fn shim_psattr_setflags(_: *anyopaque, _: c_short) callconv(.c) c_int {
+fn shim_psattr_setflags(a: *?*anyopaque, flags: c_short) callconv(.c) c_int {
     record("_posix_spawnattr_setflags");
+    if (a.*) |p| {
+        const obj: *SpawnAttr = @ptrCast(@alignCast(p));
+        obj.flags = flags;
+    }
     return 0;
 }
-fn shim_psattr_getflags(_: *anyopaque, out: *c_short) callconv(.c) c_int {
+fn shim_psattr_getflags(a: *?*anyopaque, out: *c_short) callconv(.c) c_int {
     record("_posix_spawnattr_getflags");
-    out.* = 0;
+    out.* = if (a.*) |p| @as(*SpawnAttr, @ptrCast(@alignCast(p))).flags else 0;
     return 0;
 }
-fn shim_psattr_setpgroup(_: *anyopaque, _: c_int) callconv(.c) c_int {
+fn shim_psattr_setpgroup(a: *?*anyopaque, pg: c_int) callconv(.c) c_int {
     record("_posix_spawnattr_setpgroup");
+    if (a.*) |p| @as(*SpawnAttr, @ptrCast(@alignCast(p))).pgroup = pg;
     return 0;
 }
-fn shim_psattr_getpgroup(_: *anyopaque, out: *c_int) callconv(.c) c_int {
+fn shim_psattr_getpgroup(a: *?*anyopaque, out: *c_int) callconv(.c) c_int {
     record("_posix_spawnattr_getpgroup");
-    out.* = 0;
+    out.* = if (a.*) |p| @as(*SpawnAttr, @ptrCast(@alignCast(p))).pgroup else 0;
     return 0;
 }
-fn shim_posix_spawnp(pid: *c_int, file: [*:0]const u8, fa: ?*const anyopaque, attr: ?*const anyopaque, argv: [*:null]const ?[*:0]const u8, envp: [*:null]const ?[*:0]const u8) callconv(.c) c_int {
-    record("_posix_spawnp");
-    _ = pid;
-    _ = file;
-    _ = fa;
-    _ = attr;
-    _ = argv;
-    _ = envp;
-    return 38; // ENOSYS
+
+fn shim_psa_init(a: *?*anyopaque) callconv(.c) c_int {
+    record("_posix_spawn_file_actions_init");
+    const obj = std.heap.c_allocator.create(SpawnActions) catch return 12;
+    obj.n = 0;
+    a.* = @as(?*anyopaque, @ptrCast(obj));
+    return 0;
 }
+fn shim_psa_destroy(a: *?*anyopaque) callconv(.c) c_int {
+    record("_posix_spawn_file_actions_destroy");
+    if (a.*) |p| {
+        std.heap.c_allocator.destroy(@as(*SpawnActions, @ptrCast(@alignCast(p))));
+        a.* = null;
+    }
+    return 0;
+}
+fn shim_psa_addopen(_: *?*anyopaque, _: c_int, _: [*:0]const u8, _: c_int, _: c_uint) callconv(.c) c_int {
+    record("_posix_spawn_file_actions_addopen");
+    return 0; // only dup2 actions are applied
+}
+fn shim_psa_addclose(_: *?*anyopaque, _: c_int) callconv(.c) c_int {
+    record("_posix_spawn_file_actions_addclose");
+    return 0;
+}
+fn shim_psa_adddup2(a: *?*anyopaque, fd: c_int, newfd: c_int) callconv(.c) c_int {
+    record("_posix_spawn_file_actions_adddup2");
+    if (a.*) |p| {
+        const obj: *SpawnActions = @ptrCast(@alignCast(p));
+        if (obj.n < obj.ops.len) {
+            obj.ops[obj.n] = .{ .fd = fd, .newfd = newfd };
+            obj.n += 1;
+        }
+    }
+    return 0;
+}
+
 fn shim_psattr_setsig(_: *anyopaque, _: ?*const anyopaque, _: c_int) callconv(.c) c_int {
     record("_posix_spawnattr_setsig");
     return 0;
 }
+
+fn buildSpawnLoaderArgv(path: [*:0]const u8, argv: [*:null]const ?[*:0]const u8) ?[*:null]const ?[*:0]const u8 {
+    var args: [192]?[*:0]const u8 = undefined;
+    var n: usize = 0;
+    args[n] = "/proc/self/exe";
+    n += 1;
+    args[n] = "--quiet";
+    n += 1;
+    args[n] = "--no-evidence";
+    n += 1;
+    for (loader_lib_dir_z[0..loader_lib_dir_n]) |d| {
+        args[n] = "--lib-dir";
+        args[n + 1] = d;
+        n += 2;
+    }
+    args[n] = path;
+    n += 1;
+    var i: usize = 1;
+    while (argv[i]) |a| : (i += 1) {
+        if (n + 1 >= args.len) break;
+        args[n] = a;
+        n += 1;
+    }
+    args[n] = null;
+    const out = std.heap.c_allocator.alloc(?[*:0]const u8, n + 1) catch return null;
+    @memcpy(out, args[0 .. n + 1]);
+    return @ptrCast(out.ptr);
+}
+
+fn spawnExec(path: [*:0]const u8, argv: [*:null]const ?[*:0]const u8, envp: [*:null]const ?[*:0]const u8, pid: ?*c_int, fa: ?*const anyopaque) c_int {
+    const lx = rewriteBrewPath(path);
+    const macho_args = if (isGuestMachO(lx)) buildSpawnLoaderArgv(lx, argv) else null;
+    const child = fork();
+    if (child < 0) return 11; // EAGAIN
+    if (child == 0) {
+        if (fa) |fp| {
+            const hp: *const ?*anyopaque = @ptrCast(@alignCast(fp));
+            if (hp.*) |objp| {
+                const obj: *const SpawnActions = @ptrCast(@alignCast(objp));
+                var i: usize = 0;
+                while (i < obj.n) : (i += 1) _ = dup2(obj.ops[i].fd, obj.ops[i].newfd);
+            }
+        }
+        if (macho_args) |args| {
+            _ = execv("/proc/self/exe", @ptrCast(args));
+        } else {
+            _ = execve(lx, @ptrCast(argv), @ptrCast(envp));
+        }
+        std.os.linux.exit(127);
+    }
+    if (pid) |p| p.* = child;
+    return 0;
+}
+
+fn shim_posix_spawnp(pid: *c_int, file: [*:0]const u8, fa: ?*const anyopaque, attr: ?*const anyopaque, argv: [*:null]const ?[*:0]const u8, envp: [*:null]const ?[*:0]const u8) callconv(.c) c_int {
+    record("_posix_spawnp");
+    _ = attr;
+    const f = std.mem.span(file);
+    if (std.mem.indexOfScalar(u8, f, '/') != null) return spawnExec(file, argv, envp, pid, fa);
+    var path_env: ?[]const u8 = null;
+    var e: usize = 0;
+    while (envp[e]) |kv| : (e += 1) {
+        const sp = std.mem.span(kv);
+        if (std.mem.startsWith(u8, sp, "PATH=")) path_env = sp[5..];
+    }
+    const paths = path_env orelse "/usr/local/bin:/usr/bin:/bin";
+    var it = std.mem.splitScalar(u8, paths, ':');
+    while (it.next()) |dir| {
+        var buf: [1024]u8 = undefined;
+        const cand = std.fmt.bufPrintZ(&buf, "{s}/{s}", .{ dir, f }) catch continue;
+        if (access(cand.ptr, 0) == 0) return spawnExec(cand.ptr, argv, envp, pid, fa);
+    }
+    return 2; // ENOENT
+}
+
 fn shim_posix_spawn(pid: *c_int, path: [*:0]const u8, fa: ?*const anyopaque, attr: ?*const anyopaque, argv: [*:null]const ?[*:0]const u8, envp: [*:null]const ?[*:0]const u8) callconv(.c) c_int {
     record("_posix_spawn");
-    _ = pid;
-    _ = path;
-    _ = fa;
     _ = attr;
-    _ = argv;
-    _ = envp;
-    return 38; // ENOSYS: spawning guest Mach-O children is not implemented
+    return spawnExec(path, argv, envp, pid, fa);
 }
 
 // Security.framework / SecureTransport: not implemented. The symbols must
@@ -3028,27 +3140,6 @@ fn shim_mprotect(addr: *anyopaque, len: usize, prot: c_int) callconv(.c) c_int {
 fn shim_rewinddir(dirp: *anyopaque) callconv(.c) void {
     record("_rewinddir$INODE64");
     rewinddir(dirp);
-}
-
-fn shim_psa_init(a: *anyopaque) callconv(.c) c_int {
-    record("_posix_spawn_file_actions_init");
-    return posix_spawn_file_actions_init(a);
-}
-fn shim_psa_destroy(a: *anyopaque) callconv(.c) c_int {
-    record("_posix_spawn_file_actions_destroy");
-    return posix_spawn_file_actions_destroy(a);
-}
-fn shim_psa_addopen(a: *anyopaque, fd: c_int, path: [*:0]const u8, oflag: c_int, mode: c_uint) callconv(.c) c_int {
-    record("_posix_spawn_file_actions_addopen");
-    return posix_spawn_file_actions_addopen(a, fd, path, oflag, mode);
-}
-fn shim_psa_addclose(a: *anyopaque, fd: c_int) callconv(.c) c_int {
-    record("_posix_spawn_file_actions_addclose");
-    return posix_spawn_file_actions_addclose(a, fd);
-}
-fn shim_psa_adddup2(a: *anyopaque, fd: c_int, newfd: c_int) callconv(.c) c_int {
-    record("_posix_spawn_file_actions_adddup2");
-    return posix_spawn_file_actions_adddup2(a, fd, newfd);
 }
 
 fn shim_putenv(string: [*:0]u8) callconv(.c) c_int {
@@ -3804,6 +3895,7 @@ fn shim_getrusage(who: c_int, out: *DarwinRusage) callconv(.c) c_int {
 
 fn shim_ioctl(fd: c_int, darwin_req: c_ulong, ...) callconv(.c) c_int {
     record("_ioctl");
+    if (shim_log_enabled) std.debug.print("[ioctl] fd={d} req=0x{x}\n", .{ fd, darwin_req });
     var ap = @cVaStart();
     defer @cVaEnd(&ap);
     const arg = @cVaArg(&ap, ?*anyopaque);
@@ -3812,6 +3904,8 @@ fn shim_ioctl(fd: c_int, darwin_req: c_ulong, ...) callconv(.c) c_int {
         0x80087467 => 0x5414, // Darwin TIOCSWINSZ -> Linux TIOCSWINSZ
         0x4004667F => 0x541B, // Darwin FIONREAD -> Linux FIONREAD
         0x8004667E => 0x5421, // Darwin FIONBIO -> Linux FIONBIO
+        0x20006601 => 0x5451, // Darwin FIOCLEX -> Linux FIOCLEX
+        0x20006602 => 0x5450, // Darwin FIONCLEX -> Linux FIONCLEX
         else => darwin_req,
     };
     return ioctl(fd, lx_req, arg);

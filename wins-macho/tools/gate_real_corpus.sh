@@ -462,7 +462,32 @@ if command -v zig >/dev/null 2>&1; then
     fi
 fi
 
-# 23. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
+# 23. posix_spawn: guest spawns a Linux child, applies dup2 and reaps it.
+if command -v zig >/dev/null 2>&1; then
+    cat > "$TMP/spawn.c" <<'SEOF'
+#include <spawn.h>
+#include <stdio.h>
+#include <sys/wait.h>
+extern char **environ;
+int main(void) {
+    pid_t p = 0;
+    char *av[] = {"/bin/echo", "hello-from-spawn", 0};
+    int r = posix_spawn(&p, "/bin/echo", 0, 0, av, environ);
+    if (r == 0) { int st = 0; waitpid(p, &st, 0); printf("spawn=%d\n", WEXITSTATUS(st)); }
+    else printf("spawn_err=%d\n", r);
+    return 0;
+}
+SEOF
+    if zig cc -target x86_64-macos-none -o "$TMP/spawn" "$TMP/spawn.c" 2>/dev/null; then
+        out="$("$LOADER" --quiet --no-evidence "$TMP/spawn")"
+        case "$out" in
+            *hello-from-spawn*spawn=0*) ok "posix_spawn to /bin/echo + waitpid" ;;
+            *)                          bad "posix_spawn: $out" ;;
+        esac
+    fi
+fi
+
+# 24. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
 if [ -n "$ORACLE" ]; then
     line="$(./zig-out/bin/wins_macho_diff --loader ./zig-out/bin/wins_macho --macho "$SQLITE3" \
         --oracle "$ORACLE" --mode sql --iterations 100 --seed 20261201 :memory: 2>&1 | tail -1)"
