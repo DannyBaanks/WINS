@@ -1352,3 +1352,232 @@ pub fn shim_ostream_sentry_ctor1(_: ?*anyopaque) callconv(.c) void {}
 pub fn shim_ostream_sentry_dtor(_: ?*anyopaque) callconv(.c) void {}
 
 pub fn noop() callconv(.c) void {}
+
+// void basic_string::__grow_by_and_replace(old_cap, delta_cap, old_size,
+//      n_copy, n_del, n_add, const char* new_stuff)
+// Rebuilds the string as old[0..n_copy] + new_stuff[0..n_add] + old[n_copy+n_del..).
+pub fn shim_string_grow_replace(
+    self: *LibcxxString,
+    old_cap: usize,
+    delta_cap: usize,
+    old_size: usize,
+    n_copy: usize,
+    n_del: usize,
+    n_add: usize,
+    new_stuff: ?[*]const u8,
+) callconv(.c) void {
+    _ = old_cap;
+    _ = delta_cap;
+    if (trace.active_tracer) |t| t.recordExternalCall("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE21__grow_by_and_replaceEmmmmmmPKc");
+    const old = self.slice();
+    const old_copy = std.heap.c_allocator.dupe(u8, old) catch abort();
+    defer std.heap.c_allocator.free(old_copy);
+
+    const safe_copy = @min(n_copy, old_copy.len);
+    const tail_start = @min(safe_copy + n_del, old_copy.len);
+    const tail = old_copy[tail_start..];
+    const add = if (new_stuff) |p| p[0..n_add] else &[_]u8{};
+
+    const total = safe_copy + add.len + tail.len;
+    const out = std.heap.c_allocator.alloc(u8, total) catch abort();
+    defer std.heap.c_allocator.free(out);
+    @memcpy(out[0..safe_copy], old_copy[0..safe_copy]);
+    if (add.len > 0) @memcpy(out[safe_copy .. safe_copy + add.len], add);
+    if (tail.len > 0) @memcpy(out[safe_copy + add.len ..], tail);
+
+    var fresh: LibcxxString = std.mem.zeroes(LibcxxString);
+    fresh.assignSlice(out);
+    if (self.isLong()) {
+        if (self.long.data) |p| free(@ptrCast(p));
+    }
+    self.* = fresh;
+    _ = old_size;
+}
+
+pub fn shim_string_erase(self: *LibcxxString, pos: usize, n: usize) callconv(.c) *LibcxxString {
+    if (trace.active_tracer) |t| t.recordExternalCall("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE5eraseEmm");
+    const s = self.slice();
+    if (pos > s.len) return self;
+    const del = @min(n, s.len - pos);
+    const tmp = std.heap.c_allocator.dupe(u8, s) catch abort();
+    defer std.heap.c_allocator.free(tmp);
+    const keep = tmp.len - del;
+    if (keep != tmp.len) {
+        var out = std.heap.c_allocator.alloc(u8, keep) catch abort();
+        defer std.heap.c_allocator.free(out);
+        if (pos > 0) @memcpy(out[0..pos], tmp[0..pos]);
+        if (keep > pos) @memcpy(out[pos..], tmp[pos + del ..]);
+        var fresh: LibcxxString = std.mem.zeroes(LibcxxString);
+        fresh.assignSlice(out);
+        if (self.isLong()) {
+            if (self.long.data) |p| free(@ptrCast(p));
+        }
+        self.* = fresh;
+    }
+    return self;
+}
+
+fn replaceWithConcat(self: *LibcxxString, a: []const u8, b: []const u8) void {
+    const total = a.len + b.len;
+    const out = std.heap.c_allocator.alloc(u8, total) catch abort();
+    defer std.heap.c_allocator.free(out);
+    if (a.len > 0) @memcpy(out[0..a.len], a);
+    if (b.len > 0) @memcpy(out[a.len..], b);
+    var fresh: LibcxxString = std.mem.zeroes(LibcxxString);
+    fresh.assignSlice(out);
+    if (self.isLong()) {
+        if (self.long.data) |p| free(@ptrCast(p));
+    }
+    self.* = fresh;
+}
+
+pub fn shim_string_append(self: *LibcxxString, p: ?[*]const u8, n: usize) callconv(.c) *LibcxxString {
+    if (trace.active_tracer) |t| t.recordExternalCall("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6appendEPKcm");
+    const old = std.heap.c_allocator.dupe(u8, self.slice()) catch abort();
+    defer std.heap.c_allocator.free(old);
+    const add = if (p) |q| q[0..n] else &[_]u8{};
+    var fresh: LibcxxString = std.mem.zeroes(LibcxxString);
+    var out = std.heap.c_allocator.alloc(u8, old.len + add.len) catch abort();
+    defer std.heap.c_allocator.free(out);
+    @memcpy(out[0..old.len], old);
+    if (add.len > 0) @memcpy(out[old.len..], add);
+    fresh.assignSlice(out);
+    if (self.isLong()) {
+        if (self.long.data) |q| free(@ptrCast(q));
+    }
+    self.* = fresh;
+    return self;
+}
+
+pub fn shim_string_append_cstr(self: *LibcxxString, p: ?[*:0]const u8) callconv(.c) *LibcxxString {
+    if (trace.active_tracer) |t| t.recordExternalCall("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6appendEPKc");
+    const s = if (p) |q| std.mem.span(q) else "";
+    return shim_string_append(self, s.ptr, s.len);
+}
+
+pub fn shim_string_append_char(self: *LibcxxString, c: u8, n: usize) callconv(.c) *LibcxxString {
+    if (trace.active_tracer) |t| t.recordExternalCall("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6appendEm");
+    const old = std.heap.c_allocator.dupe(u8, self.slice()) catch abort();
+    defer std.heap.c_allocator.free(old);
+    const out = std.heap.c_allocator.alloc(u8, old.len + n) catch abort();
+    defer std.heap.c_allocator.free(out);
+    @memcpy(out[0..old.len], old);
+    @memset(out[old.len..], c);
+    var fresh: LibcxxString = std.mem.zeroes(LibcxxString);
+    fresh.assignSlice(out);
+    if (self.isLong()) {
+        if (self.long.data) |q| free(@ptrCast(q));
+    }
+    self.* = fresh;
+    return self;
+}
+
+pub fn shim_string_assign_bytes(self: *LibcxxString, p: ?[*]const u8, n: usize) callconv(.c) *LibcxxString {
+    if (trace.active_tracer) |t| t.recordExternalCall("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6assignEPKcm");
+    const s = if (p) |q| q[0..n] else &[_]u8{};
+    self.assignSlice(s);
+    return self;
+}
+
+pub fn shim_string_push_back(self: *LibcxxString, c: u8) callconv(.c) void {
+    if (trace.active_tracer) |t| t.recordExternalCall("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE9push_backEc");
+    _ = shim_string_append(self, @as([*]const u8, @ptrCast(&c)), 1);
+}
+
+pub fn shim_string_insert(self: *LibcxxString, pos: usize, p: ?[*]const u8, n: usize) callconv(.c) *LibcxxString {
+    if (trace.active_tracer) |t| t.recordExternalCall("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6insertEmPKcm");
+    const old = std.heap.c_allocator.dupe(u8, self.slice()) catch abort();
+    defer std.heap.c_allocator.free(old);
+    const at = @min(pos, old.len);
+    const add = if (p) |q| q[0..n] else &[_]u8{};
+    const out = std.heap.c_allocator.alloc(u8, old.len + add.len) catch abort();
+    defer std.heap.c_allocator.free(out);
+    @memcpy(out[0..at], old[0..at]);
+    if (add.len > 0) @memcpy(out[at .. at + add.len], add);
+    @memcpy(out[at + add.len ..], old[at..]);
+    var fresh: LibcxxString = std.mem.zeroes(LibcxxString);
+    fresh.assignSlice(out);
+    if (self.isLong()) {
+        if (self.long.data) |q| free(@ptrCast(q));
+    }
+    self.* = fresh;
+    return self;
+}
+
+pub fn shim_string_resize(self: *LibcxxString, n: usize, c: u8) callconv(.c) void {
+    if (trace.active_tracer) |t| t.recordExternalCall("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6resizeEmc");
+    const old = std.heap.c_allocator.dupe(u8, self.slice()) catch abort();
+    defer std.heap.c_allocator.free(old);
+    const out = std.heap.c_allocator.alloc(u8, n) catch abort();
+    defer std.heap.c_allocator.free(out);
+    const keep = @min(n, old.len);
+    if (keep > 0) @memcpy(out[0..keep], old[0..keep]);
+    if (n > keep) @memset(out[keep..], c);
+    var fresh: LibcxxString = std.mem.zeroes(LibcxxString);
+    fresh.assignSlice(out);
+    if (self.isLong()) {
+        if (self.long.data) |q| free(@ptrCast(q));
+    }
+    self.* = fresh;
+}
+
+pub fn shim_string_copy_assign(self: *LibcxxString, other: *const LibcxxString) callconv(.c) *LibcxxString {
+    if (trace.active_tracer) |t| t.recordExternalCall("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEEaSERKS5_");
+    if (@intFromPtr(self) == @intFromPtr(other)) return self;
+    const copy = std.heap.c_allocator.dupe(u8, other.slice()) catch abort();
+    defer std.heap.c_allocator.free(copy);
+    self.assignSlice(copy);
+    return self;
+}
+
+pub fn shim_string_append_string(self: *LibcxxString, other: *const LibcxxString) callconv(.c) *LibcxxString {
+    if (trace.active_tracer) |t| t.recordExternalCall("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6appendERKS5_");
+    const add = std.heap.c_allocator.dupe(u8, other.slice()) catch abort();
+    defer std.heap.c_allocator.free(add);
+    return shim_string_append(self, add.ptr, add.len);
+}
+
+pub fn shim_filebuf_open(_: ?*anyopaque, _: ?[*:0]const u8, _: u32) callconv(.c) ?*anyopaque {
+    // Inert: no C++ file streams until a real filebuf is needed.
+    return null;
+}
+pub fn shim_filebuf_close(_: ?*anyopaque) callconv(.c) ?*anyopaque {
+    return null;
+}
+pub fn shim_filebuf_is_open(_: ?*const anyopaque) callconv(.c) u8 {
+    return 0;
+}
+
+pub fn shim_filebuf_ctor(self: ?*anyopaque) callconv(.c) void {
+    const p = self orelse return;
+    const bytes: [*]u8 = @ptrCast(p);
+    @memset(bytes[0..256], 0);
+}
+pub fn shim_filebuf_dtor(_: ?*anyopaque) callconv(.c) void {}
+
+pub fn shim_istream_sentry_ctor(_: ?*anyopaque, _: u8) callconv(.c) void {}
+pub fn shim_istream_sentry_dtor(_: ?*anyopaque) callconv(.c) void {}
+
+pub fn shim_ostream_self(self: ?*anyopaque) callconv(.c) ?*anyopaque {
+    return self;
+}
+
+pub fn shim_steady_clock_now() callconv(.c) i64 {
+    var ts: std.c.timespec = undefined;
+    _ = clock_gettime(1, &ts); // CLOCK_MONOTONIC
+    return ts.sec * 1_000_000_000 + ts.nsec;
+}
+
+pub fn shim_random_device_ctor(self: ?*anyopaque, _: ?*const anyopaque) callconv(.c) void {
+    const p = self orelse return;
+    const bytes: [*]u8 = @ptrCast(p);
+    @memset(bytes[0..32], 0);
+}
+pub fn shim_random_device_dtor(_: ?*anyopaque) callconv(.c) void {}
+
+pub fn shim_random_device_call(_: ?*anyopaque) callconv(.c) u32 {
+    var v: u32 = 0;
+    const rc = std.os.linux.getrandom(@ptrCast(&v), 4, 0);
+    if (@as(isize, @bitCast(rc)) < 0) return 0;
+    return v;
+}
