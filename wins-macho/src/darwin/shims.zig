@@ -4274,6 +4274,7 @@ const native_lib_mappings = [_]NativeLibMapping{
     .{ .macho_base = "liblz4.1.dylib", .linux_so = "liblz4.so.1" },
     .{ .macho_base = "libbz2.1.0.dylib", .linux_so = "libbz2.so.1.0" },
     .{ .macho_base = "libxml2.2.dylib", .linux_so = "libxml2.so.2" },
+    .{ .macho_base = "libncurses.5.4.dylib", .linux_so = "libncurses.so.6" },
     // OpenSSL 3 is cross-platform at the symbol level; both sides use 3.x.
     .{ .macho_base = "libssl.3.dylib", .linux_so = "libssl.so.3" },
     .{ .macho_base = "libcrypto.3.dylib", .linux_so = "libcrypto.so.3" },
@@ -4288,7 +4289,7 @@ const native_lib_mappings = [_]NativeLibMapping{
     .{ .macho_base = "libgssapi_krb5.2.dylib", .linux_so = "libgssapi_krb5.so.2" },
 };
 
-var native_lib_handles: [native_lib_mappings.len]?*anyopaque = .{ null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null };
+var native_lib_handles: [native_lib_mappings.len]?*anyopaque = .{ null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null };
 
 pub fn nativeLinuxLibraryForDylib(dylib_path: []const u8) ?[*:0]const u8 {
     const base = std.fs.path.basename(dylib_path);

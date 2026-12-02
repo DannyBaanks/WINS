@@ -323,7 +323,17 @@ if [ -x "$TSET" ]; then
     esac
 fi
 
-# 17. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
+# 17. gettext msginit: libtextstyle -> ncurses setupterm path.
+MSGINIT="$CORPUS/gettext/0.22.5/bin/msginit"
+if [ -x "$MSGINIT" ]; then
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$MSGINIT" --version)"
+    case "$out" in
+        msginit*) ok "msginit --version: $(echo "$out" | head -1)" ;;
+        *)        bad "msginit: $out" ;;
+    esac
+fi
+
+# 18. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
 if [ -n "$ORACLE" ]; then
     line="$(./zig-out/bin/wins_macho_diff --loader ./zig-out/bin/wins_macho --macho "$SQLITE3" \
         --oracle "$ORACLE" --mode sql --iterations 100 --seed 20261201 :memory: 2>&1 | tail -1)"
