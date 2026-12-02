@@ -350,7 +350,18 @@ POT
     fi
 fi
 
-# 18. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
+# 18. nghttp2 tools: libc++ iostream (cout/cerr) + futures surface.
+for NG in nghttp nghttpd nghttpx h2load; do
+    NGB="$CORPUS/nghttp2/1.65.0/bin/$NG"
+    [ -x "$NGB" ] || continue
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$NGB" --version)"
+    case "$out" in
+        *"nghttp2/1.65.0"*) ok "$NG --version: $out" ;;
+        *)                  bad "$NG --version: $out" ;;
+    esac
+done
+
+# 19. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
 if [ -n "$ORACLE" ]; then
     line="$(./zig-out/bin/wins_macho_diff --loader ./zig-out/bin/wins_macho --macho "$SQLITE3" \
         --oracle "$ORACLE" --mode sql --iterations 100 --seed 20261201 :memory: 2>&1 | tail -1)"

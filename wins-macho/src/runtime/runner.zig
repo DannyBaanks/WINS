@@ -248,6 +248,7 @@ pub fn runTarget(allocator: std.mem.Allocator, io: std.Io, opts: RunOptions) !c_
             if (root.len > 0) shims.setBrewPrefix(root);
         }
     }
+    shims.initStdStreams();
     shims.setNsArgs(@intCast(total_argc), @ptrCast(c_argv));
     shims.setMainImage(allocator, ctx.image_base, ctx.slide, opts.target_path);
     dyld.runInitializers(ctx.argc, ctx.argv, ctx.envp, ctx.apple);

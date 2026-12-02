@@ -1339,7 +1339,8 @@ pub fn shim_ios_getloc(_: ?*const anyopaque) callconv(.c) ?*anyopaque {
     return null; // empty locale (single pointer ABI)
 }
 
-pub fn shim_ostream_put(self: ?*anyopaque, _: u8) callconv(.c) ?*anyopaque {
+pub fn shim_ostream_put(self: ?*anyopaque, c: u8) callconv(.c) ?*anyopaque {
+    if (ostreamBuf(self)) |sb| _ = sb_xsputn(sb, @as([*]const u8, @ptrCast(&c)), 1);
     return self;
 }
 
@@ -1347,8 +1348,12 @@ pub fn shim_ostream_flush(self: ?*anyopaque) callconv(.c) ?*anyopaque {
     return self;
 }
 
-pub fn shim_ostream_sentry_ctor(_: ?*anyopaque, _: u8) callconv(.c) void {}
-pub fn shim_ostream_sentry_ctor1(_: ?*anyopaque) callconv(.c) void {}
+pub fn shim_ostream_sentry_ctor(self: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
+    if (self) |p| @as(*u8, @ptrCast(@alignCast(p))).* = 1;
+}
+pub fn shim_ostream_sentry_ctor1(self: ?*anyopaque) callconv(.c) void {
+    if (self) |p| @as(*u8, @ptrCast(@alignCast(p))).* = 1;
+}
 pub fn shim_ostream_sentry_dtor(_: ?*anyopaque) callconv(.c) void {}
 
 pub fn noop() callconv(.c) void {}
@@ -1581,3 +1586,271 @@ pub fn shim_random_device_call(_: ?*anyopaque) callconv(.c) u32 {
     if (@as(isize, @bitCast(rc)) < 0) return 0;
     return v;
 }
+
+// ============================================================================
+// Inert stream vtables / VTTs and the remaining iostream stubs nghttp2 needs.
+// Only the symbol addresses matter unless the program really uses the stream.
+// ============================================================================
+
+pub fn inertVfunc() callconv(.c) usize {
+    return 0;
+}
+
+pub var inert_vtable: [8]?*const anyopaque =
+    .{ null, null, &inertVfunc, &inertVfunc, &inertVfunc, &inertVfunc, &inertVfunc, &inertVfunc };
+pub var inert_vtt: [2]?*const anyopaque = .{ &inert_vtable, &inert_vtable };
+pub var cxxabi_rtti_vtable: [8]?*const anyopaque =
+    .{ null, null, &inertVfunc, &inertVfunc, &inertVfunc, &inertVfunc, &inertVfunc, &inertVfunc };
+
+pub fn shim_streambuf_ctor(self: ?*anyopaque) callconv(.c) void {
+    const p = self orelse return;
+    const bytes: [*]u8 = @ptrCast(p);
+    @memset(bytes[0..128], 0);
+}
+
+pub fn shim_stringstream_plus_cstr(lhs: ?[*:0]const u8, rhs: *const LibcxxString) callconv(.c) LibcxxString {
+    var out: LibcxxString = std.mem.zeroes(LibcxxString);
+    const a = if (lhs) |p| std.mem.span(p) else "";
+    const b = rhs.slice();
+    const buf = std.heap.c_allocator.alloc(u8, a.len + b.len) catch return out;
+    defer std.heap.c_allocator.free(buf);
+    if (a.len > 0) @memcpy(buf[0..a.len], a);
+    if (b.len > 0) @memcpy(buf[a.len..], b);
+    out.assignSlice(buf);
+    return out;
+}
+
+var new_handler_slot: ?*const fn () callconv(.c) void = null;
+
+pub fn shim_set_new_handler(h: ?*const fn () callconv(.c) void) callconv(.c) ?*const fn () callconv(.c) void {
+    const old = new_handler_slot;
+    new_handler_slot = h;
+    return old;
+}
+
+pub fn shim_get_new_handler() callconv(.c) ?*const fn () callconv(.c) void {
+    return new_handler_slot;
+}
+
+pub fn shim_throw_abort() callconv(.c) noreturn {
+    abort();
+}
+
+// Itanium C++ ABI guard variables: 0 = uninitialized, 1 = initializing, 2 = done.
+pub fn shim_cxa_guard_acquire(guard: *u8) callconv(.c) c_int {
+    while (true) {
+        const old = @cmpxchgStrong(u8, guard, 0, 1, .acquire, .monotonic);
+        if (old == null) return 1;
+        if (old.? == 2) return 0;
+        std.Thread.yield() catch {};
+    }
+}
+
+pub fn shim_cxa_guard_release(guard: *u8) callconv(.c) void {
+    @atomicStore(u8, guard, 2, .release);
+}
+
+pub fn shim_cxa_guard_abort(guard: *u8) callconv(.c) void {
+    @atomicStore(u8, guard, 0, .release);
+}
+
+// libc++ basic_ofstream/basic_ifstream layout (x86_64, ABI v1):
+//   +0x000 vptr (primary, vtable address point V+0x18)
+//   +0x008 basic_filebuf
+//   +0x1A0 basic_ios (virtual base; vptr = V+0x40)
+// The construction code reads the virtual-base offset from vptr[-3], so the
+// vtable needs those slots; a flat inert table makes the global constructor
+// read garbage and segfault.
+pub var ofstream_vtable: [16]?*const anyopaque = .{
+    @ptrFromInt(0x1A0), null, null, &inertVfunc, &inertVfunc, null,
+    @ptrFromInt(@as(usize, @bitCast(@as(isize, -0x1A0)))), null,
+    &inertVfunc, &inertVfunc, &inertVfunc, &inertVfunc, &inertVfunc, &inertVfunc, &inertVfunc, &inertVfunc,
+};
+pub var ofstream_vtt: [4]?*const anyopaque = .{
+    @ptrCast(&ofstream_vtable[8]), @ptrCast(&ofstream_vtable[3]), @ptrCast(&ofstream_vtable[8]), null,
+};
+
+// ============================================================================
+// Minimal real std::cout/std::cerr: ostream vtable with the correct virtual-base
+// offset (std::ostream layout: vptr @0, std::ios @8; ios_base fields follow),
+// a streambuf whose xsputn/overflow write to the fd, and an identity ctype
+// facet so widen('\n') works.
+// ============================================================================
+
+pub fn sbWrite(fd: c_int, s: [*]const u8, n: usize) usize {
+    var off: usize = 0;
+    while (off < n) {
+        const rc = std.c.write(fd, s + off, n - off);
+        if (rc <= 0) break;
+        off += @intCast(rc);
+    }
+    return off;
+}
+
+pub fn sb_xsputn(_: ?*anyopaque, s: ?[*]const u8, n: usize) callconv(.c) usize {
+    const p = s orelse return 0;
+    return sbWrite(1, p, n);
+}
+
+pub fn sb_overflow(_: ?*anyopaque, c: u8) callconv(.c) u8 {
+    const b = [_]u8{c};
+    _ = sbWrite(1, &b, 1);
+    return c;
+}
+
+pub fn sb_sync(_: ?*anyopaque) callconv(.c) c_int {
+    return 0;
+}
+
+pub fn ctype_widen(_: ?*anyopaque, c: c_int) callconv(.c) c_int {
+    return c;
+}
+
+fn inertSlot() callconv(.c) usize {
+    return 0;
+}
+
+// index 3 = address point. slot N lives at index 3+N.
+pub var ostream_vtable: [16]?*const anyopaque = .{
+    @ptrFromInt(8), null, null, &inertSlot, &inertSlot, &inertSlot, &inertSlot,
+    &inertSlot, &inertSlot, &inertSlot, &inertSlot, &inertSlot, &inertSlot,
+    &inertSlot, &inertSlot, &inertSlot,
+};
+
+pub var ctype_vtable: [16]?*const anyopaque = .{
+    @ptrFromInt(0), null, null, &inertSlot, &inertSlot, &inertSlot, &inertSlot,
+    &inertSlot, &inertSlot, &inertSlot, &ctype_widen, &inertSlot, &inertSlot,
+    &inertSlot, &inertSlot, &inertSlot,
+};
+
+pub var sb_vtable: [20]?*const anyopaque = .{
+    @ptrFromInt(0), null, null, &inertSlot, &inertSlot, &inertSlot, &inertSlot,
+    &inertSlot, &inertSlot, &sb_sync, &inertSlot, &inertSlot, &inertSlot,
+    &inertSlot, &inertSlot, &sb_xsputn, &sb_overflow, &inertSlot, &inertSlot, &inertSlot,
+};
+
+pub var cout_sb: [128]u8 align(16) = [_]u8{0} ** 128;
+pub var cerr_sb: [128]u8 align(16) = [_]u8{0} ** 128;
+
+fn initOneStream(obj: []u8, sb: []u8) void {
+    @memset(obj, 0);
+    @memset(sb, 0);
+    @as(*usize, @ptrCast(@alignCast(obj.ptr))).* = @intFromPtr(&ostream_vtable[3]);
+    @as(*usize, @ptrCast(@alignCast(sb.ptr))).* = @intFromPtr(&sb_vtable[3]);
+    const base = @intFromPtr(obj.ptr);
+    // ios at +8: rdstate=0 (good), rdbuf at ios+0x28, fill at ios+0x90.
+    @as(*usize, @ptrFromInt(base + 8 + 0x28)).* = @intFromPtr(sb.ptr);
+    @as(*i32, @ptrFromInt(base + 8 + 0x90)).* = ' ';
+    @as(*usize, @ptrFromInt(base + 8 + 0x88)).* = 0; // tie
+}
+
+pub fn initStdStreams() void {
+    initOneStream(cout_storage[0..], cout_sb[0..]);
+    initOneStream(cerr_storage[0..], cerr_sb[0..]);
+    @as(*usize, @ptrCast(@alignCast(&facet_dummy))).* = @intFromPtr(&ctype_vtable[3]);
+}
+
+/// Read the streambuf of an ostream object using the vbase offset at vptr[-3].
+pub fn ostreamBuf(self: ?*anyopaque) ?*anyopaque {
+    const p = self orelse return null;
+    const vptr = @as(*const usize, @ptrCast(@alignCast(p))).*;
+    if (vptr == 0) return null;
+    const off = @as(*const isize, @ptrFromInt(vptr - 24)).*;
+    const ios = @as(usize, @intFromPtr(p)) +% @as(usize, @bitCast(off));
+    return @as(*?*anyopaque, @ptrFromInt(ios + 0x28)).*;
+}
+
+pub fn shim_string_grow_by(self: *LibcxxString, old_cap: usize, delta_cap: usize, old_size: usize, n_copy: usize, n_del: usize, n_add: usize) callconv(.c) void {
+    const old = std.heap.c_allocator.dupe(u8, self.slice()) catch abort();
+    defer std.heap.c_allocator.free(old);
+    const new_cap = @max(old_cap + delta_cap, 2 * old_cap) + 1;
+    const buf = std.heap.c_allocator.alloc(u8, new_cap + 1) catch abort();
+    defer std.heap.c_allocator.free(buf);
+    const safe_copy = @min(n_copy, old.len);
+    @memcpy(buf[0..safe_copy], old[0..safe_copy]);
+    const tail_start = @min(safe_copy + n_del, old.len);
+    const sec = old[tail_start..];
+    if (sec.len > 0) @memcpy(buf[safe_copy + n_add .. safe_copy + n_add + sec.len], sec);
+    const new_size = safe_copy + n_add + sec.len;
+    buf[new_size] = 0;
+    const fresh_buf = std.heap.c_allocator.dupe(u8, buf[0..new_size]) catch abort();
+    if (self.isLong()) {
+        if (self.long.data) |p| free(@ptrCast(p));
+    }
+    self.long = .{ .cap_flag = (new_cap | 1), .size = new_size, .data = fresh_buf.ptr };
+    _ = old_size;
+}
+
+pub fn shim_string_insert_iter(self: *LibcxxString, pos: ?[*]const u8, c: u8) callconv(.c) ?[*]const u8 {
+    const s = self.slice();
+    const base = @intFromPtr(s.ptr);
+    const at: usize = if (pos) |p| @intFromPtr(p) -% base else s.len;
+    const idx = @min(at, s.len);
+    _ = shim_string_insert(self, idx, @as([*]const u8, @ptrCast(&c)), 1);
+    return self.slice().ptr + idx;
+}
+
+pub fn shim_istream_read(self: ?*anyopaque, _: ?[*]u8, _: i64) callconv(.c) ?*anyopaque {
+    if (ostreamBuf(self)) |_| {}
+    // No filebuf data path: mark badbit (1) so callers see the failure.
+    const p = self orelse return self;
+    const vptr = @as(*const usize, @ptrCast(@alignCast(p))).*;
+    if (vptr != 0) {
+        const off = @as(*const isize, @ptrFromInt(vptr - 24)).*;
+        const ios = @as(usize, @intFromPtr(p)) +% @as(usize, @bitCast(off));
+        const rs: *i32 = @ptrFromInt(ios + 0x20);
+        rs.* |= 1;
+    }
+    return self;
+}
+
+pub fn shim_next_prime(n: usize) callconv(.c) usize {
+    if (n <= 2) return 2;
+    var candidate: usize = n | 1;
+    while (true) : (candidate += 2) {
+        var d: usize = 3;
+        var prime = true;
+        while (d * d <= candidate) : (d += 2) {
+            if (candidate % d == 0) {
+                prime = false;
+                break;
+            }
+        }
+        if (prime) return candidate;
+    }
+}
+
+pub fn shim_exception_ptr_dtor(_: ?*anyopaque) callconv(.c) void {}
+
+extern "c" fn pthread_detach(thread: usize) c_int;
+
+pub fn shim_thread_detach(self: ?*anyopaque) callconv(.c) void {
+    const p = self orelse return;
+    const t: *usize = @ptrCast(@alignCast(p));
+    _ = pthread_detach(t.*);
+    t.* = 0;
+}
+
+pub fn shim_shared_count_dtor(self: ?*anyopaque) callconv(.c) void {
+    const p = self orelse return;
+    const owners: *isize = @ptrFromInt(@intFromPtr(p) + 8);
+    if (owners.* > 0) owners.* -= 1;
+    // Reaching zero would call the virtual __on_zero_shared; we leak instead of
+    // guessing the slot.
+}
+
+pub var cin_storage: [192]u8 align(16) = [_]u8{0} ** 192;
+
+pub fn shim_future_ctor(self: ?*anyopaque, state: ?*anyopaque) callconv(.c) void {
+    const p = self orelse return;
+    @as(*?*anyopaque, @ptrCast(@alignCast(p))).* = state;
+}
+
+pub fn shim_current_exception() callconv(.c) ?*anyopaque {
+    return null;
+}
+pub fn shim_rethrow_exception(_: ?*anyopaque) callconv(.c) noreturn {
+    abort();
+}
+
+pub var inert_typeinfo: [16]u8 align(8) = [_]u8{0} ** 16;

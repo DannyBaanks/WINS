@@ -415,6 +415,19 @@ extern "c" fn mbrlen(s: ?[*]const u8, n: usize, ps: ?*anyopaque) usize;
 extern "c" fn wmemset(dst: [*]c_int, wc: c_int, n: usize) [*]c_int;
 extern "c" fn getgid() u32;
 extern "c" fn getegid() u32;
+extern "c" fn getservbyname(name: [*:0]const u8, proto: ?[*:0]const u8) ?*anyopaque;
+extern "c" fn getservbyport(port: c_int, proto: ?[*:0]const u8) ?*anyopaque;
+extern "c" fn getprotobyname(name: [*:0]const u8) ?*anyopaque;
+extern "c" fn getprotobynumber(proto: c_int) ?*anyopaque;
+extern "c" fn if_indextoname(index: c_uint, name: [*]u8) ?[*:0]u8;
+extern "c" fn initgroups(user: [*:0]const u8, group: c_uint, basegid: c_int) c_int;
+extern "c" fn socketpair(domain: c_int, sock_type: c_int, protocol: c_int, sv: *[2]c_int) c_int;
+extern "c" fn openlog(ident: ?[*:0]const u8, option: c_int, facility: c_int) void;
+extern "c" fn closelog() void;
+extern "c" fn setlogmask(mask: c_int) c_int;
+extern "c" fn vsyslog(priority: c_int, fmt: [*:0]const u8, ap: std.builtin.VaList) void;
+extern "c" fn _Exit(status: c_int) noreturn;
+extern "c" fn pthread_equal(t1: usize, t2: usize) c_int;
 extern "c" fn pthread_rwlock_init(lock: *anyopaque, attr: ?*const anyopaque) c_int;
 extern "c" fn pthread_rwlock_destroy(lock: *anyopaque) c_int;
 extern "c" fn pthread_rwlock_rdlock(lock: *anyopaque) c_int;
@@ -4143,6 +4156,12 @@ pub fn shim_pthread_cond_destroy(cond: *anyopaque) callconv(.c) c_int {
     return pthread_cond_destroy(cond);
 }
 
+pub fn shim_pthread_cond_timedwait(cond: *anyopaque, mutex: *anyopaque, abstime: *const anyopaque) callconv(.c) c_int {
+    record("_pthread_cond_timedwait");
+    ensureCondInit(cond);
+    return pthread_cond_timedwait(cond, mutex, abstime);
+}
+
 pub fn shim_pthread_cond_wait(cond: *anyopaque, mutex: *anyopaque) callconv(.c) c_int {
     record("_pthread_cond_wait");
     ensureCondInit(cond);
@@ -4434,6 +4453,10 @@ pub fn translateDarwinOpenFlags(darwin_flags: c_int) c_int {
 }
 
 pub var brew_prefix: ?[]const u8 = null;
+
+pub fn initStdStreams() void {
+    libcxx.initStdStreams();
+}
 
 pub fn setBrewPrefix(root: []const u8) void {
     const copy = std.heap.c_allocator.dupe(u8, root) catch return;
@@ -4747,6 +4770,99 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "__ZNSt3__113basic_filebufIcNS_11char_traitsIcEEEC2Ev", .linux_equiv = "libcxx:filebuf_ctor(zeroed)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_filebuf_ctor) },
         .{ .darwin_symbol = "__ZNSt3__113basic_filebufIcNS_11char_traitsIcEEED1Ev", .linux_equiv = "libcxx:filebuf_dtor(noop)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_filebuf_dtor) },
         .{ .darwin_symbol = "__ZNSt3__113basic_filebufIcNS_11char_traitsIcEEED2Ev", .linux_equiv = "libcxx:filebuf_dtor(noop)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_filebuf_dtor) },
+        .{ .darwin_symbol = "__ZNSt3__114basic_iostreamIcNS_11char_traitsIcEEED1Ev", .linux_equiv = "libcxx:basic_iostream_dtor(noop)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.noop) },
+        .{ .darwin_symbol = "__ZNSt3__114basic_iostreamIcNS_11char_traitsIcEEED2Ev", .linux_equiv = "libcxx:basic_iostream_dtor(noop)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.noop) },
+        .{ .darwin_symbol = "__ZNSt3__19basic_iosIcNS_11char_traitsIcEEED1Ev", .linux_equiv = "libcxx:basic_ios_dtor(noop)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.noop) },
+        .{ .darwin_symbol = "__ZNSt3__19basic_iosIcNS_11char_traitsIcEEED2Ev", .linux_equiv = "libcxx:basic_ios_dtor(noop)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.noop) },
+        .{ .darwin_symbol = "__ZNSt3__18ios_base4initEPv", .linux_equiv = "libcxx:ios_base_init(inert)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.noop) },
+        .{ .darwin_symbol = "__ZNSt3__18ios_base5clearEj", .linux_equiv = "libcxx:ios_base_clear(inert)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.noop) },
+        .{ .darwin_symbol = "__ZNSt3__18ios_base33__set_badbit_and_consider_rethrowEv", .linux_equiv = "libcxx:set_badbit(inert)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.noop) },
+        .{ .darwin_symbol = "__ZNSt3__115basic_streambufIcNS_11char_traitsIcEEEC2Ev", .linux_equiv = "libcxx:streambuf_ctor(zeroed)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_streambuf_ctor) },
+        .{ .darwin_symbol = "__ZNSt3__115basic_streambufIcNS_11char_traitsIcEEED2Ev", .linux_equiv = "libcxx:streambuf_dtor(noop)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.noop) },
+        .{ .darwin_symbol = "__ZNSt3__114basic_ofstreamIcNS_11char_traitsIcEEE4openEPKcj", .linux_equiv = "libcxx:ofstream_open(inert)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.noop) },
+        .{ .darwin_symbol = "__ZNSt3__1plIcNS_11char_traitsIcEENS_9allocatorIcEEEENS_12basic_stringIT_T0_T1_EEPKS6_RKS9_", .linux_equiv = "libcxx:string_plus_cstr(real)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_stringstream_plus_cstr) },
+        .{ .darwin_symbol = "__ZTVNSt3__114basic_ifstreamIcNS_11char_traitsIcEEEE", .linux_equiv = "libcxx:ifstream_vtable(inert)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.inert_vtable) },
+        .{ .darwin_symbol = "__ZTVNSt3__114basic_ofstreamIcNS_11char_traitsIcEEEE", .linux_equiv = "libcxx:ofstream_vtable", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.ofstream_vtable) },
+        .{ .darwin_symbol = "__ZTVNSt3__115basic_stringbufIcNS_11char_traitsIcEENS_9allocatorIcEEEE", .linux_equiv = "libcxx:stringbuf_vtable(inert)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.inert_vtable) },
+        .{ .darwin_symbol = "__ZTVNSt3__118basic_stringstreamIcNS_11char_traitsIcEENS_9allocatorIcEEEE", .linux_equiv = "libcxx:stringstream_vtable(inert)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.inert_vtable) },
+        .{ .darwin_symbol = "__ZTTNSt3__114basic_ifstreamIcNS_11char_traitsIcEEEE", .linux_equiv = "libcxx:ifstream_vtt(inert)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.inert_vtt) },
+        .{ .darwin_symbol = "__ZTTNSt3__114basic_ofstreamIcNS_11char_traitsIcEEEE", .linux_equiv = "libcxx:ofstream_vtt", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.ofstream_vtt) },
+        .{ .darwin_symbol = "__ZTTNSt3__118basic_stringstreamIcNS_11char_traitsIcEENS_9allocatorIcEEEE", .linux_equiv = "libcxx:stringstream_vtt(inert)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.inert_vtt) },
+        .{ .darwin_symbol = "__ZTVN10__cxxabiv120__function_type_infoE", .linux_equiv = "libcxxabi:function_type_info_vtable(inert)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.cxxabi_rtti_vtable) },
+        .{ .darwin_symbol = "__ZTVN10__cxxabiv129__pointer_to_member_type_infoE", .linux_equiv = "libcxxabi:pointer_to_member_typeinfo_vtable(inert)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.cxxabi_rtti_vtable) },
+        .{ .darwin_symbol = "__ZSt15set_new_handlerPFvvE", .linux_equiv = "libcxx:set_new_handler", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_set_new_handler) },
+        .{ .darwin_symbol = "__ZSt15get_new_handlerv", .linux_equiv = "libcxx:get_new_handler", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_get_new_handler) },
+        .{ .darwin_symbol = "__ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEElsEx", .linux_equiv = "libcxx:ostream<<(long long, inert)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_ostream_self) },
+        .{ .darwin_symbol = "__ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEElsEd", .linux_equiv = "libcxx:ostream<<(double, inert)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_ostream_self) },
+        .{ .darwin_symbol = "__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE9__grow_byEmmmmmm", .linux_equiv = "libcxx:string_grow_by", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_string_grow_by) },
+        .{ .darwin_symbol = "__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6insertENS_11__wrap_iterIPKcEEc", .linux_equiv = "libcxx:string_insert_iter", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_string_insert_iter) },
+        .{ .darwin_symbol = "__ZNSt3__113basic_istreamIcNS_11char_traitsIcEEE4readEPcl", .linux_equiv = "libcxx:istream_read(badbit)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_istream_read) },
+        .{ .darwin_symbol = "__ZNSt3__112__next_primeEm", .linux_equiv = "libcxx:__next_prime", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_next_prime) },
+        .{ .darwin_symbol = "__ZNSt13exception_ptrD1Ev", .linux_equiv = "libcxx:exception_ptr_dtor(noop)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_exception_ptr_dtor) },
+        .{ .darwin_symbol = "__ZNSt13exception_ptrD2Ev", .linux_equiv = "libcxx:exception_ptr_dtor(noop)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_exception_ptr_dtor) },
+        .{ .darwin_symbol = "__ZNSt3__16thread6detachEv", .linux_equiv = "libcxx:thread_detach", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_thread_detach) },
+        .{ .darwin_symbol = "__ZNSt3__114__shared_countD1Ev", .linux_equiv = "libcxx:shared_count_dtor", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_shared_count_dtor) },
+        .{ .darwin_symbol = "__ZNSt3__114__shared_countD2Ev", .linux_equiv = "libcxx:shared_count_dtor", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_shared_count_dtor) },
+        .{ .darwin_symbol = "__Exit", .linux_equiv = "libc:_Exit", .status = .NATIVE_MAPPING, .address = @intFromPtr(&_Exit) },
+        .{ .darwin_symbol = "__ZNSt3__117__assoc_sub_state13set_exceptionESt13exception_ptr", .linux_equiv = "libcxx:future_set_exception(noop)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.noop) },
+        .{ .darwin_symbol = "__ZNSt3__117__assoc_sub_state16__on_zero_sharedEv", .linux_equiv = "libcxx:future_on_zero_shared(noop)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.noop) },
+        .{ .darwin_symbol = "__ZNSt3__117__assoc_sub_state4waitEv", .linux_equiv = "libcxx:future_wait(noop)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.noop) },
+        .{ .darwin_symbol = "__ZNSt3__117__assoc_sub_state9set_valueEv", .linux_equiv = "libcxx:future(noop)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.noop) },
+        .{ .darwin_symbol = "__ZNSt3__117__assoc_sub_state24set_value_at_thread_exitEv", .linux_equiv = "libcxx:future(noop)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.noop) },
+        .{ .darwin_symbol = "__ZNSt3__117__assoc_sub_state28set_exception_at_thread_exitESt13exception_ptr", .linux_equiv = "libcxx:future(noop)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.noop) },
+        .{ .darwin_symbol = "__ZNSt3__117__assoc_sub_state12__set_futureEi", .linux_equiv = "libcxx:future(noop)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.noop) },
+        .{ .darwin_symbol = "__ZNSt3__117__assoc_sub_state10__sub_waitERNS_11unique_lockINS_5mutexEEE", .linux_equiv = "libcxx:future(noop)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.noop) },
+        .{ .darwin_symbol = "__ZNSt3__117__assoc_sub_state10get_futureEv", .linux_equiv = "libcxx:future(noop)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.noop) },
+        .{ .darwin_symbol = "__ZNSt3__16futureIvE3getEv", .linux_equiv = "libcxx:future_get(noop)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.noop) },
+        .{ .darwin_symbol = "__ZNSt3__16futureIvEC1EPNS_17__assoc_sub_stateE", .linux_equiv = "libcxx:future_ctor", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_future_ctor) },
+        .{ .darwin_symbol = "__ZNSt3__16futureIvEC2EPNS_17__assoc_sub_stateE", .linux_equiv = "libcxx:future_ctor", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_future_ctor) },
+        .{ .darwin_symbol = "__ZNSt3__16futureIvED1Ev", .linux_equiv = "libcxx:future_dtor(noop)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.noop) },
+        .{ .darwin_symbol = "__ZNSt3__16futureIvED2Ev", .linux_equiv = "libcxx:future_dtor(noop)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.noop) },
+        .{ .darwin_symbol = "__ZSt17current_exceptionv", .linux_equiv = "libcxx:current_exception(null)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_current_exception) },
+        .{ .darwin_symbol = "__ZSt17rethrow_exceptionSt13exception_ptr", .linux_equiv = "libcxx:rethrow(abort)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_rethrow_exception) },
+        .{ .darwin_symbol = "__ZTVNSt3__117__assoc_sub_stateE", .linux_equiv = "libcxx:future_state_vtable(inert)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.inert_vtable) },
+        .{ .darwin_symbol = "__ZTINSt3__117__assoc_sub_stateE", .linux_equiv = "libcxx:future_state_typeinfo(inert)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.inert_typeinfo) },
+        .{ .darwin_symbol = "_initgroups", .linux_equiv = "libc:initgroups", .status = .NATIVE_MAPPING, .address = @intFromPtr(&initgroups) },
+        .{ .darwin_symbol = "_openlog", .linux_equiv = "libc:openlog", .status = .NATIVE_MAPPING, .address = @intFromPtr(&openlog) },
+        .{ .darwin_symbol = "_closelog", .linux_equiv = "libc:closelog", .status = .NATIVE_MAPPING, .address = @intFromPtr(&closelog) },
+        .{ .darwin_symbol = "_setlogmask", .linux_equiv = "libc:setlogmask", .status = .NATIVE_MAPPING, .address = @intFromPtr(&setlogmask) },
+        .{ .darwin_symbol = "_syslog", .linux_equiv = "libc:vsyslog", .status = .THIN_SHIM, .address = @intFromPtr(&shim_syslog) },
+        .{ .darwin_symbol = "_socketpair", .linux_equiv = "libc:socketpair", .status = .NATIVE_MAPPING, .address = @intFromPtr(&socketpair) },
+        .{ .darwin_symbol = "_syslog$DARWIN_EXTSN", .linux_equiv = "libc:vsyslog", .status = .THIN_SHIM, .address = @intFromPtr(&shim_syslog) },
+        .{ .darwin_symbol = "___cxa_pure_virtual", .linux_equiv = "libcxxabi:pure_virtual(abort)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_throw_abort) },
+        .{ .darwin_symbol = "__ZNSt3__13cinE", .linux_equiv = "libcxx:cin(inert)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.cin_storage) },
+        .{ .darwin_symbol = "__ZSt17__throw_bad_allocv", .linux_equiv = "libcxx:throw(abort)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_throw_abort) },
+        .{ .darwin_symbol = "__ZSt17__throw_bad_array_new_lengthv", .linux_equiv = "libcxx:throw(abort)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_throw_abort) },
+        .{ .darwin_symbol = "__ZSt19__throw_logic_errorPKc", .linux_equiv = "libcxx:throw(abort)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_throw_abort) },
+        .{ .darwin_symbol = "__ZSt20__throw_length_errorPKc", .linux_equiv = "libcxx:throw(abort)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_throw_abort) },
+        .{ .darwin_symbol = "__ZSt20__throw_out_of_rangePKc", .linux_equiv = "libcxx:throw(abort)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_throw_abort) },
+        .{ .darwin_symbol = "__ZSt24__throw_out_of_range_fmtPKcz", .linux_equiv = "libcxx:throw(abort)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_throw_abort) },
+        .{ .darwin_symbol = "__ZSt21__throw_bad_function_callv", .linux_equiv = "libcxx:throw(abort)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_throw_abort) },
+        .{ .darwin_symbol = "__ZSt25__throw_bad_variant_accessv", .linux_equiv = "libcxx:throw(abort)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_throw_abort) },
+        .{ .darwin_symbol = "__ZSt18__throw_bad_exceptionv", .linux_equiv = "libcxx:throw(abort)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_throw_abort) },
+        .{ .darwin_symbol = "___cxa_guard_acquire", .linux_equiv = "libcxxabi:guard_acquire", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_cxa_guard_acquire) },
+        .{ .darwin_symbol = "___cxa_guard_release", .linux_equiv = "libcxxabi:guard_release", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_cxa_guard_release) },
+        .{ .darwin_symbol = "___cxa_guard_abort", .linux_equiv = "libcxxabi:guard_abort", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_cxa_guard_abort) },
+        .{ .darwin_symbol = "_clock_gettime_nsec_np", .linux_equiv = "libc:clock_gettime_nsec_np", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_clock_gettime_nsec_np) },
+        .{ .darwin_symbol = "_malloc_get_all_zones", .linux_equiv = "stub:KERN_FAILURE", .status = .THIN_SHIM, .address = @intFromPtr(&shim_malloc_get_all_zones) },
+        .{ .darwin_symbol = "_malloc_zone_register", .linux_equiv = "stub:noop", .status = .THIN_SHIM, .address = @intFromPtr(&shim_malloc_zone_register) },
+        .{ .darwin_symbol = "_malloc_zone_unregister", .linux_equiv = "stub:noop", .status = .THIN_SHIM, .address = @intFromPtr(&shim_malloc_zone_unregister) },
+        .{ .darwin_symbol = "_os_unfair_lock_lock", .linux_equiv = "reimplemented:glibc mutex shadow", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_os_unfair_lock_lock) },
+        .{ .darwin_symbol = "_os_unfair_lock_unlock", .linux_equiv = "reimplemented:glibc mutex shadow", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_os_unfair_lock_unlock) },
+        .{ .darwin_symbol = "_os_unfair_lock_trylock", .linux_equiv = "reimplemented:glibc mutex shadow", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_os_unfair_lock_trylock) },
+        .{ .darwin_symbol = "_pthread_equal", .linux_equiv = "libc:pthread_equal", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_equal) },
+        .{ .darwin_symbol = "_getservbyname", .linux_equiv = "libc:getservbyname", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getservbyname) },
+        .{ .darwin_symbol = "_getservbyport", .linux_equiv = "libc:getservbyport", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getservbyport) },
+        .{ .darwin_symbol = "_getprotobyname", .linux_equiv = "libc:getprotobyname", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getprotobyname) },
+        .{ .darwin_symbol = "_getprotobynumber", .linux_equiv = "libc:getprotobynumber", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getprotobynumber) },
+        .{ .darwin_symbol = "_if_indextoname", .linux_equiv = "libc:if_indextoname", .status = .NATIVE_MAPPING, .address = @intFromPtr(&if_indextoname) },
+        .{ .darwin_symbol = "_if_nametoindex", .linux_equiv = "libc:if_nametoindex", .status = .NATIVE_MAPPING, .address = @intFromPtr(&if_nametoindex) },
+        .{ .darwin_symbol = "_notify_register_dispatch", .linux_equiv = "stub:ok(no events)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_notify_register_dispatch) },
+        .{ .darwin_symbol = "_notify_register_check", .linux_equiv = "stub:ok(no events)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_notify_register_check) },
+        .{ .darwin_symbol = "_notify_cancel", .linux_equiv = "stub:ok", .status = .THIN_SHIM, .address = @intFromPtr(&shim_notify_cancel) },
+        .{ .darwin_symbol = "_notify_get_state", .linux_equiv = "stub:0", .status = .THIN_SHIM, .address = @intFromPtr(&shim_notify_get_state) },
+        .{ .darwin_symbol = "_notify_set_state", .linux_equiv = "stub:ok", .status = .THIN_SHIM, .address = @intFromPtr(&shim_notify_set_state) },
+        .{ .darwin_symbol = "_notify_register_file_descriptor", .linux_equiv = "stub:pipe(no events)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_notify_register_file_descriptor) },
         .{ .darwin_symbol = "__ZNSt3__113basic_istreamIcNS_11char_traitsIcEEE6sentryC1ERS3_b", .linux_equiv = "libcxx:istream_sentry(noop)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_istream_sentry_ctor) },
         .{ .darwin_symbol = "__ZNSt3__113basic_istreamIcNS_11char_traitsIcEEE6sentryC2ERS3_b", .linux_equiv = "libcxx:istream_sentry(noop)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_istream_sentry_ctor) },
         .{ .darwin_symbol = "__ZNSt3__113basic_istreamIcNS_11char_traitsIcEEE6sentryD1Ev", .linux_equiv = "libcxx:istream_sentry(noop)", .status = .REIMPLEMENTED, .address = @intFromPtr(&libcxx.shim_istream_sentry_dtor) },
@@ -5395,6 +5511,7 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_pthread_cond_init", .linux_equiv = "libpthread:pthread_cond_init", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_cond_init) },
         .{ .darwin_symbol = "_pthread_cond_destroy", .linux_equiv = "libpthread:pthread_cond_destroy", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_cond_destroy) },
         .{ .darwin_symbol = "_pthread_cond_wait", .linux_equiv = "libpthread:pthread_cond_wait", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_cond_wait) },
+        .{ .darwin_symbol = "_pthread_cond_timedwait", .linux_equiv = "libpthread:pthread_cond_timedwait", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_cond_timedwait) },
         .{ .darwin_symbol = "_pthread_cond_signal", .linux_equiv = "libpthread:pthread_cond_signal", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_cond_signal) },
         .{ .darwin_symbol = "_pthread_cond_broadcast", .linux_equiv = "libpthread:pthread_cond_broadcast", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_cond_broadcast) },
         .{ .darwin_symbol = "_mbrtowc", .linux_equiv = "libc:mbrtowc", .status = .NATIVE_MAPPING, .address = @intFromPtr(&mbrtowc) },
@@ -5665,4 +5782,128 @@ pub fn isDarwinSystemDylib(path: []const u8) bool {
         std.mem.startsWith(u8, path, "/usr/lib/libcharset") or
         std.mem.indexOf(u8, path, "libreadline.") != null or
         std.mem.startsWith(u8, path, "/System/Library/");
+}
+
+fn shim_clock_gettime_nsec_np(darwin_clock: u32) callconv(.c) u64 {
+    record("_clock_gettime_nsec_np");
+    // Darwin: REALTIME=0, MONOTONIC=6, UPTIME_RAW=8, PROCESS_CPUTIME=12, THREAD_CPUTIME=16.
+    const lx: c_int = switch (darwin_clock) {
+        0 => 0, // CLOCK_REALTIME
+        6 => 1, // CLOCK_MONOTONIC
+        8 => 4, // CLOCK_MONOTONIC_RAW
+        12 => 2, // CLOCK_PROCESS_CPUTIME_ID
+        16 => 3, // CLOCK_THREAD_CPUTIME_ID
+        else => @intCast(darwin_clock),
+    };
+    var ts: std.c.timespec = undefined;
+    if (clock_gettime(lx, &ts) != 0) return 0;
+    return @as(u64, @intCast(ts.sec)) * 1_000_000_000 + @as(u64, @intCast(ts.nsec));
+}
+
+fn shim_malloc_get_all_zones(_: u32, _: ?*anyopaque, addresses: ?*?[*]usize, count: ?*c_uint) callconv(.c) c_int {
+    record("_malloc_get_all_zones");
+    if (addresses) |a| a.* = null;
+    if (count) |c| c.* = 0;
+    return 5; // KERN_FAILURE: no enumerable malloc zones on Linux
+}
+
+fn shim_malloc_zone_register(_: ?*anyopaque) callconv(.c) void {
+    record("_malloc_zone_register");
+}
+fn shim_malloc_zone_unregister(_: ?*anyopaque) callconv(.c) void {
+    record("_malloc_zone_unregister");
+}
+
+// ---- os_unfair_lock: 4-byte Darwin atomic lock on a glibc mutex shadow ----
+const UnfairSlot = struct {
+    guest: ?*anyopaque = null,
+    space: [64]u8 align(8) = undefined,
+    live: bool = false,
+};
+var unfair_slots: [64]UnfairSlot = [_]UnfairSlot{.{}} ** 64;
+var unfair_table_mutex: [64]u8 align(8) = .{0} ** 64;
+
+fn unfairSlotFor(guest: *anyopaque) ?*UnfairSlot {
+    _ = pthread_mutex_lock(&unfair_table_mutex);
+    defer _ = pthread_mutex_unlock(&unfair_table_mutex);
+    for (&unfair_slots) |*s| {
+        if (s.live and s.guest == guest) return s;
+    }
+    for (&unfair_slots) |*s| {
+        if (!s.live) {
+            s.guest = guest;
+            s.live = true;
+            if (pthread_mutex_init(&s.space, null) != 0) {
+                s.live = false;
+                return null;
+            }
+            return s;
+        }
+    }
+    return null;
+}
+
+fn shim_os_unfair_lock_lock(l: *anyopaque) callconv(.c) void {
+    record("_os_unfair_lock_lock");
+    const s = unfairSlotFor(l) orelse return;
+    _ = pthread_mutex_lock(&s.space);
+}
+
+fn shim_os_unfair_lock_unlock(l: *anyopaque) callconv(.c) void {
+    record("_os_unfair_lock_unlock");
+    _ = pthread_mutex_lock(&unfair_table_mutex);
+    defer _ = pthread_mutex_unlock(&unfair_table_mutex);
+    for (&unfair_slots) |*s| {
+        if (s.live and s.guest == l) {
+            _ = pthread_mutex_unlock(&s.space);
+            return;
+        }
+    }
+}
+
+fn shim_os_unfair_lock_trylock(l: *anyopaque) callconv(.c) bool {
+    record("_os_unfair_lock_trylock");
+    const s = unfairSlotFor(l) orelse return false;
+    return pthread_mutex_trylock(&s.space) == 0;
+}
+
+// ---- Darwin notify(3) stubs: registration succeeds, no events are delivered.
+fn shim_notify_register_dispatch(_: [*:0]const u8, token: ?*c_int, _: ?*anyopaque, _: ?*anyopaque) callconv(.c) u32 {
+    record("_notify_register_dispatch");
+    if (token) |t| t.* = 1;
+    return 0;
+}
+fn shim_notify_register_check(_: [*:0]const u8, token: ?*c_int) callconv(.c) u32 {
+    record("_notify_register_check");
+    if (token) |t| t.* = 1;
+    return 0;
+}
+fn shim_notify_cancel(_: c_int) callconv(.c) u32 {
+    record("_notify_cancel");
+    return 0;
+}
+fn shim_notify_get_state(_: c_int, state: ?*u64) callconv(.c) u32 {
+    record("_notify_get_state");
+    if (state) |s| s.* = 0;
+    return 0;
+}
+fn shim_notify_set_state(_: c_int, _: u64) callconv(.c) u32 {
+    record("_notify_set_state");
+    return 0;
+}
+
+fn shim_notify_register_file_descriptor(_: [*:0]const u8, notify_fd: ?*c_int, _: c_int, out_token: ?*c_int) callconv(.c) u32 {
+    record("_notify_register_file_descriptor");
+    var fds: [2]c_int = undefined;
+    if (pipe(&fds) != 0) return 1; // NOTIFY_STATUS_FAILED
+    if (notify_fd) |p| p.* = fds[0];
+    if (out_token) |p| p.* = 1;
+    return 0; // write end stays open: the pipe never becomes readable
+}
+
+fn shim_syslog(priority: c_int, fmt: [*:0]const u8, ...) callconv(.c) void {
+    record("_syslog");
+    var ap = @cVaStart();
+    defer @cVaEnd(&ap);
+    vsyslog(priority, fmt, ap);
 }
