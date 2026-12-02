@@ -234,7 +234,25 @@ else
     echo "SKIP  dlopen (no zig cc)"
 fi
 
-# 14. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
+# 14. Multi-process WAL: two loader processes writing BEGIN IMMEDIATE.
+SQL3="$CORPUS/sqlite/3.46.0/bin/sqlite3"
+if [ -x "$SQL3" ]; then
+    CDB="$TMP/conc.db"
+    printf 'PRAGMA journal_mode=WAL;\nCREATE TABLE t(id INTEGER PRIMARY KEY, who TEXT, v INTEGER);\n' \
+        | "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$SQL3" "$CDB" >/dev/null
+    for w in A B; do
+        ( for i in $(seq 1 20); do
+              printf "PRAGMA busy_timeout=5000;\nBEGIN IMMEDIATE;\nINSERT INTO t(who,v) VALUES('%s',%d);\nCOMMIT;\n" "$w" "$i"
+          done | "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$SQL3" "$CDB" >/dev/null 2>&1 ) &
+    done
+    wait
+    res="$(printf 'SELECT who,count(*),sum(v) FROM t GROUP BY who; PRAGMA integrity_check;\n' \
+        | "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$SQL3" "$CDB")"
+    expected=$(printf 'A|20|210\nB|20|210\nok')
+    [ "$res" = "$expected" ] && ok "sqlite WAL: two processes, integrity ok" || bad "sqlite WAL concurrency: $res"
+fi
+
+# 15. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
 if [ -n "$ORACLE" ]; then
     line="$(./zig-out/bin/wins_macho_diff --loader ./zig-out/bin/wins_macho --macho "$SQLITE3" \
         --oracle "$ORACLE" --mode sql --iterations 100 --seed 20261201 :memory: 2>&1 | tail -1)"

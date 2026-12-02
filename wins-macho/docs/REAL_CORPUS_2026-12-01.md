@@ -167,8 +167,9 @@ leaving the evidence directory half-written.
 - `arm64` Mach-O is still inspect-only (`IncompatibleArchitecture`).
 - The `readline` shim has no line editing or tab completion; interactive use is
   "read a line, echo the prompt".
-- No multi-process SQLite concurrency (two writers on one WAL database) was
-  exercised; WAL works single-process.
+- Multi-process WAL is now exercised (`evidence/real_sqlite_concurrency/`):
+  two independent loader processes, 50 `BEGIN IMMEDIATE` each with
+  `busy_timeout=5000`, both commit and `integrity_check` is `ok`.
 - The SQL differential compares 100 seeded scripts, not an exhaustive semantic
   equivalence proof between SQLite 3.46.0 and 3.53.2.
 
