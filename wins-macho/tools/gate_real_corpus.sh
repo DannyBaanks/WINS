@@ -252,7 +252,60 @@ if [ -x "$SQL3" ]; then
     [ "$res" = "$expected" ] && ok "sqlite WAL: two processes, integrity ok" || bad "sqlite WAL concurrency: $res"
 fi
 
-# 15. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
+# 15. Go runtime: goroutines, timers, file I/O and net/http over kqueue/epoll.
+if command -v go >/dev/null; then
+    GD="$TMP/go"
+    mkdir -p "$GD"
+    cat > "$GD/main.go" <<'GEOF'
+package main
+
+import (
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"sync"
+	"time"
+)
+
+func main() {
+	var wg sync.WaitGroup
+	for i := 0; i < 3; i++ {
+		wg.Add(1)
+		go func(i int) { defer wg.Done(); time.Sleep(5 * time.Millisecond) }(i)
+	}
+	wg.Wait()
+	f, _ := os.CreateTemp("", "gt")
+	f.WriteString("hola")
+	f.Close()
+	b, _ := os.ReadFile(f.Name())
+	os.Remove(f.Name())
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "pong") })}
+	go srv.Serve(ln)
+	resp, err := http.Get("http://" + ln.Addr().String() + "/")
+	body := ""
+	if err == nil {
+		bb, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		body = string(bb)
+	}
+	srv.Close()
+	fmt.Printf("go file=%s http=%s\n", string(b), body)
+}
+GEOF
+    if ( cd "$GD" && GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -o gprog main.go ) 2>/dev/null; then
+        out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$GD/gprog" 2>/dev/null)"
+        [ "$out" = "go file=hola http=pong" ] && ok "go: goroutines+file+net/http=$out" || bad "go runtime: $out"
+    else
+        echo "SKIP  go (build failed)"
+    fi
+else
+    echo "SKIP  go (toolchain not installed)"
+fi
+
+# 16. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
 if [ -n "$ORACLE" ]; then
     line="$(./zig-out/bin/wins_macho_diff --loader ./zig-out/bin/wins_macho --macho "$SQLITE3" \
         --oracle "$ORACLE" --mode sql --iterations 100 --seed 20261201 :memory: 2>&1 | tail -1)"

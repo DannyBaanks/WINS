@@ -13,6 +13,7 @@ const termios_shim = @import("termios.zig");
 const cf = @import("corefoundation.zig");
 const rwlock_shim = @import("rwlock.zig");
 const sock = @import("socket.zig");
+const kq = @import("kqueue.zig");
 const unwind_shim = @import("unwind.zig");
 const c_pwd = @cImport({
     @cInclude("pwd.h");
@@ -2335,6 +2336,16 @@ fn shim_getdirentries64(fd: c_int, buf: ?*anyopaque, nbytes: usize, basep: ?*i64
     return -1;
 }
 
+fn shim_kqueue() callconv(.c) c_int {
+    record("_kqueue");
+    return kq.kqueueCreate();
+}
+
+fn shim_kevent(kqueue_fd: c_int, changelist: ?[*]const kq.Kevent, nchanges: c_int, eventlist: ?[*]kq.Kevent, nevents: c_int, timeout: ?*const std.c.timespec) callconv(.c) c_int {
+    record("_kevent");
+    return kq.kevent(kqueue_fd, changelist, nchanges, eventlist, nevents, timeout);
+}
+
 fn shim_deny_syscall_generic() callconv(.c) c_int {
     record("_deny_syscall");
     __errno_location().* = 38; // ENOSYS
@@ -2354,6 +2365,11 @@ fn shim_pthread_threadid_np(th: usize, out: *u64) callconv(.c) c_int {
         out.* = 0; // other threads: not exposed by glibc
     }
     return 0;
+}
+
+fn shim_pthread_kill(th: usize, darwin_sig: c_int) callconv(.c) c_int {
+    record("_pthread_kill");
+    return pthread_kill(th, translateDarwinSignal(darwin_sig));
 }
 
 fn shim_pthread_sigmask(how: c_int, dset: ?*const u32, doset: ?*u32) callconv(.c) c_int {
@@ -4953,7 +4969,7 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_wait4", .linux_equiv = "libc:wait4", .status = .NATIVE_MAPPING, .address = @intFromPtr(&wait4) },
         .{ .darwin_symbol = "_pthread_attr_getstacksize", .linux_equiv = "libc:pthread_attr_getstacksize", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_attr_getstacksize) },
         .{ .darwin_symbol = "_pthread_cond_timedwait_relative_np", .linux_equiv = "libc:cond_timedwait(rel->abs)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_cond_timedwait_relative) },
-        .{ .darwin_symbol = "_pthread_kill", .linux_equiv = "libc:pthread_kill", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_kill) },
+        .{ .darwin_symbol = "_pthread_kill", .linux_equiv = "libc:pthread_kill(sig mapped)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_kill) },
         .{ .darwin_symbol = "_pthread_threadid_np", .linux_equiv = "linux:gettid", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_threadid_np) },
         .{ .darwin_symbol = "__availability_version_check", .linux_equiv = "stub:available", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_availability_version_check) },
         .{ .darwin_symbol = "_ptrace", .linux_equiv = "deny:ENOSYS", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_deny_syscall_generic) },
@@ -4967,8 +4983,8 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_sendfile", .linux_equiv = "deny:ENOSYS", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_deny_syscall_generic) },
         .{ .darwin_symbol = "_sendmsg", .linux_equiv = "deny:ENOSYS(msghdr differs)", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_deny_syscall_generic) },
         .{ .darwin_symbol = "_recvmsg", .linux_equiv = "deny:ENOSYS(msghdr differs)", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_deny_syscall_generic) },
-        .{ .darwin_symbol = "_kqueue", .linux_equiv = "deny:ENOSYS(no kqueue emulation)", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_deny_syscall_generic) },
-        .{ .darwin_symbol = "_kevent", .linux_equiv = "deny:ENOSYS(no kqueue emulation)", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_deny_syscall_generic) },
+        .{ .darwin_symbol = "_kqueue", .linux_equiv = "linux:epoll_create1", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_kqueue) },
+        .{ .darwin_symbol = "_kevent", .linux_equiv = "linux:epoll(kevent translated)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_kevent) },
         .{ .darwin_symbol = "_chroot", .linux_equiv = "deny:ENOSYS", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_deny_syscall_generic) },
         .{ .darwin_symbol = "_fcopyfile", .linux_equiv = "stub:ENOSYS", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_fcopyfile) },
         .{ .darwin_symbol = "__getdirentries64", .linux_equiv = "stub:ENOSYS", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_getdirentries64) },
