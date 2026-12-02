@@ -185,6 +185,15 @@ pub fn runTarget(allocator: std.mem.Allocator, io: std.Io, opts: RunOptions) !c_
     };
 
     signals.active_image_base = ctx.image_base;
+    if (std.c.getenv("WINS_MACHO_PEEK")) |peek| {
+        const hex = std.mem.span(peek);
+        const vmaddr = std.fmt.parseInt(u64, hex, 0) catch 0;
+        if (vmaddr != 0 and dyld.images.items.len > 0) {
+            const actual = dyld.images.items[0].vmToActual(vmaddr);
+            const q: [*]const u64 = @ptrFromInt(actual);
+            std.debug.print("[peek] vmaddr=0x{x} actual=0x{x}: {x} {x} {x} {x}\n", .{ vmaddr, actual, q[0], q[1], q[2], q[3] });
+        }
+    }
     tracer.record(.TRANSFER_CONTROL, "rip=0x{x} seccomp_trap={}", .{ entry_addr, seccomp_ok });
     rt_allocator = allocator;
     rt_io = io;

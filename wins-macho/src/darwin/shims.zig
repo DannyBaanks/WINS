@@ -273,6 +273,7 @@ extern "c" fn pthread_attr_getstacksize(attr: *anyopaque, out: *usize) c_int;
 extern "c" fn pthread_cond_timedwait(cond: *anyopaque, mutex: *anyopaque, abstime: *const anyopaque) c_int;
 extern "c" fn pthread_kill(th: usize, sig: c_int) c_int;
 extern "c" fn clock_getres(clk: c_int, ts: *anyopaque) c_int;
+extern "c" fn pause() c_int;
 extern "c" fn pthread_attr_setguardsize(attr: *anyopaque, size: usize) c_int;
 extern "c" fn pthread_attr_getguardsize(attr: *anyopaque, out: *usize) c_int;
 extern "c" fn getdents64(fd: c_int, dirp: ?*anyopaque, count: usize) isize;
@@ -2124,6 +2125,14 @@ fn shim_connectx(_: c_int, _: ?*const anyopaque, _: u32, _: ?*const anyopaque, _
     record("_connectx");
     __errno_location().* = 38; // ENOSYS
     return -1;
+}
+
+fn shim_CCRandomGenerateBytes(buf: ?*anyopaque, len: usize) callconv(.c) c_int {
+    record("_CCRandomGenerateBytes");
+    const b = buf orelse return -1;
+    const bytes: [*]u8 = @ptrCast(b);
+    const rc = std.os.linux.getrandom(bytes, len, 0);
+    return if (@as(isize, @bitCast(rc)) < 0) -1 else 0;
 }
 
 fn shim_CC_SHA256(data: ?*const anyopaque, len: u32, md: ?[*]u8) callconv(.c) ?[*]u8 {
@@ -4365,6 +4374,7 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "___stdinp", .linux_equiv = "data:fdopen(0)", .status = .THIN_SHIM, .address = @intFromPtr(&darwin_stdinp) },
         .{ .darwin_symbol = "_clock_gettime", .linux_equiv = "libc:clock_gettime(mapped_clk_id)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_clock_gettime) },
         .{ .darwin_symbol = "_clock_getres", .linux_equiv = "libc:clock_getres", .status = .NATIVE_MAPPING, .address = @intFromPtr(&clock_getres) },
+        .{ .darwin_symbol = "_pause", .linux_equiv = "libc:pause", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pause) },
         .{ .darwin_symbol = "_pthread_create", .linux_equiv = "libpthread:pthread_create", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_create) },
         .{ .darwin_symbol = "_pthread_join", .linux_equiv = "libpthread:pthread_join", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_join) },
         .{ .darwin_symbol = "_pthread_self", .linux_equiv = "libpthread:pthread_self", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_self) },
@@ -4843,6 +4853,7 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_SSLWrite", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_ssl_write) },
         .{ .darwin_symbol = "_SSL_get0_group_name", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_ssl_group_name) },
         .{ .darwin_symbol = "_CC_SHA256", .linux_equiv = "reimplemented:sha256", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CC_SHA256) },
+        .{ .darwin_symbol = "_CCRandomGenerateBytes", .linux_equiv = "linux:getrandom", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CCRandomGenerateBytes) },
         .{ .darwin_symbol = "_SCDynamicStoreCopyProxies", .linux_equiv = "reimplemented:no-proxies", .status = .THIN_SHIM, .address = @intFromPtr(&shim_SCDynamicStoreCopyProxies) },
         .{ .darwin_symbol = "_fnmatch", .linux_equiv = "libc:fnmatch(flags swapped)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_fnmalch) },
         .{ .darwin_symbol = "_getifaddrs", .linux_equiv = "libc:getifaddrs", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shim_getifaddrs) },
