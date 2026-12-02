@@ -3,6 +3,7 @@
 # built with: GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build (go1.23.1)
 # binary sha256: 1d9941ee0f03c0289e1ed33d9615a9578b93899560ed72c5ec2b0895ffd3fa09
 # entry: LC_UNIXTHREAD (no LC_MAIN), rip=0x106c8e0
+# pthread_create: guest threads get their own %gs TLS block via a trampoline
 
 $ wins_macho gtest
 

@@ -1165,11 +1165,30 @@ fn shim_pthread_attr_getdetachstate(attr: *anyopaque, out: *c_int) callconv(.c) 
     return rc;
 }
 
+const GuestThreadCtx = struct {
+    func: *const anyopaque,
+    arg: ?*anyopaque,
+    tls: [4096]u8 align(16) = [_]u8{0} ** 4096,
+};
+
+fn guestThreadTrampoline(raw: ?*anyopaque) callconv(.c) ?*anyopaque {
+    const ctx: *GuestThreadCtx = @ptrCast(@alignCast(raw.?));
+    // Each pthread needs its own Darwin %gs TLS base; Linux leaves GS at 0.
+    _ = std.os.linux.syscall2(.arch_prctl, 0x1001, @intFromPtr(&ctx.tls));
+    const f: *const fn (?*anyopaque) callconv(.c) ?*anyopaque = @ptrCast(ctx.func);
+    const result = f(ctx.arg);
+    std.heap.c_allocator.destroy(ctx);
+    return result;
+}
+
 fn shim_pthread_create(thread: *usize, attr: ?*const anyopaque, start_routine: *const anyopaque, arg: ?*anyopaque) callconv(.c) c_int {
     record("_pthread_create");
-    // Note: Darwin pthread_attr_t differs in layout from glibc; ignore non-null custom attr for minimal probe
+    // Darwin pthread_attr_t differs in layout from glibc; ignore non-null custom attr for minimal probe
     _ = attr;
-    const rc = pthread_create(thread, null, start_routine, arg);
+    const ctx = std.heap.c_allocator.create(GuestThreadCtx) catch return 12; // ENOMEM
+    ctx.* = .{ .func = start_routine, .arg = arg };
+    const rc = pthread_create(thread, null, &guestThreadTrampoline, ctx);
+    if (rc != 0) std.heap.c_allocator.destroy(ctx);
     if (shim_log_enabled) std.debug.print("[pthread_create] rc={d} errno={d}\n", .{ rc, __errno_location().* });
     return rc;
 }
