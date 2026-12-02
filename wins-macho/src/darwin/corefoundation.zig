@@ -472,3 +472,65 @@ pub fn stringCreateWithBytes(bytes: ?[*]const u8, len: usize, encoding: u32) ?*a
     const b = bytes orelse return null;
     return @ptrCast(CFString.create(b[0..len]));
 }
+
+// Mutable CoreFoundation objects used by Security.framework helpers.
+pub fn dataCreateWithBytesNoCopy(bytes: ?[*]const u8, len: usize) ?*anyopaque {
+    return dataCreate(bytes, len);
+}
+
+pub fn dataCreateMutableCopy(capacity: usize, src: ?*anyopaque) ?*anyopaque {
+    const d = dataCreateMutable(capacity) orelse return null;
+    if (src) |sp| {
+        if (asObject(sp)) |o| {
+            if (o.type_id == .data) {
+                const sd: *CFData = @ptrCast(@alignCast(o));
+                dataAppendBytes(d, sd.bytes.ptr, sd.bytes.len);
+            }
+        }
+    }
+    return d;
+}
+
+pub fn dictionaryCreateMutable(_: usize) ?*anyopaque {
+    const d = std.heap.c_allocator.create(CFDictionary) catch return null;
+    d.* = .{ .obj = .{ .type_id = .dictionary, .refs = 1 } };
+    return @ptrCast(d);
+}
+
+pub fn dictionaryCreateMutableCopy(_: usize, src: ?*anyopaque) ?*anyopaque {
+    const d = dictionaryCreateMutable(0) orelse return null;
+    if (src) |sp| {
+        if (asObject(sp)) |o| {
+            if (o.type_id == .dictionary) {
+                const sd: *CFDictionary = @ptrCast(@alignCast(o));
+                for (sd.keys.items, 0..) |k, i| {
+                    _ = retain(k);
+                    _ = retain(sd.values.items[i]);
+                    const dd: *CFDictionary = @ptrCast(@alignCast(d));
+                    dd.keys.append(std.heap.c_allocator, k) catch {};
+                    dd.values.append(std.heap.c_allocator, sd.values.items[i]) catch {};
+                }
+            }
+        }
+    }
+    return d;
+}
+
+pub fn dictionarySetValue(p: ?*anyopaque, key: ?*anyopaque, value: ?*anyopaque) void {
+    const o = asObject(p) orelse return;
+    if (o.type_id != .dictionary) return;
+    const d: *CFDictionary = @ptrCast(@alignCast(o));
+    const k = key orelse return;
+    const v = value orelse return;
+    _ = retain(k);
+    _ = retain(v);
+    d.keys.append(std.heap.c_allocator, k) catch {};
+    d.values.append(std.heap.c_allocator, v) catch {};
+}
+
+pub fn dictionaryGetCount(p: ?*anyopaque) c_long {
+    const o = asObject(p) orelse return 0;
+    if (o.type_id != .dictionary) return 0;
+    const d: *CFDictionary = @ptrCast(@alignCast(o));
+    return @intCast(d.keys.items.len);
+}

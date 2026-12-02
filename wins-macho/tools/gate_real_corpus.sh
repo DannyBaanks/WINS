@@ -421,7 +421,18 @@ if [ -x "$OSSL" ]; then
     fi
 fi
 
-# 21. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
+# 21. git keychain helper: CoreFoundation dicts + Security errSecItemNotFound.
+GITC="$CORPUS/git/2.45.0/libexec/git-core/git-credential-osxkeychain"
+if [ -x "$GITC" ]; then
+    if printf 'protocol=https\nhost=example.com\n\n' |
+       "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$GITC" get >/dev/null 2>&1; then
+        ok "git-credential-osxkeychain get: no keychain -> exit 0"
+    else
+        bad "git-credential-osxkeychain get failed"
+    fi
+fi
+
+# 22. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
 if [ -n "$ORACLE" ]; then
     line="$(./zig-out/bin/wins_macho_diff --loader ./zig-out/bin/wins_macho --macho "$SQLITE3" \
         --oracle "$ORACLE" --mode sql --iterations 100 --seed 20261201 :memory: 2>&1 | tail -1)"

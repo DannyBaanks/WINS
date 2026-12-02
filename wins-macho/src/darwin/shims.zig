@@ -2657,6 +2657,10 @@ fn shim_security_null() callconv(.c) ?*anyopaque {
     record("_Sec*");
     return null;
 }
+fn shim_security_notfound() callconv(.c) c_int {
+    record("_SecItem*");
+    return -25300; // errSecItemNotFound: Linux has no keychain
+}
 fn shim_security_fail() callconv(.c) c_int {
     record("_Sec*");
     return -1;
@@ -2693,6 +2697,28 @@ fn shim_CFURLCreateDataAndProperties(_: ?*anyopaque, _: ?*anyopaque, _: ?*anyopa
 }
 
 var sec_dummy_attr_label: u64 = 0;
+var sec_dummy_attr_account: u64 = 0;
+var sec_dummy_attr_auth_type: u64 = 0;
+var sec_dummy_attr_auth_type_default: u64 = 0;
+var sec_dummy_attr_path: u64 = 0;
+var sec_dummy_attr_port: u64 = 0;
+var sec_dummy_attr_protocol: u64 = 0;
+var sec_dummy_proto_ftp: u64 = 0;
+var sec_dummy_proto_ftps: u64 = 0;
+var sec_dummy_proto_http: u64 = 0;
+var sec_dummy_proto_https: u64 = 0;
+var sec_dummy_proto_imap: u64 = 0;
+var sec_dummy_proto_imaps: u64 = 0;
+var sec_dummy_proto_smtp: u64 = 0;
+var sec_dummy_attr_server: u64 = 0;
+var sec_dummy_class_internet: u64 = 0;
+var sec_dummy_match_item_list: u64 = 0;
+var sec_dummy_match_limit_one: u64 = 0;
+var sec_dummy_return_attributes: u64 = 0;
+var sec_dummy_return_data: u64 = 0;
+var sec_dummy_value_data: u64 = 0;
+var cf_allocator_null_value: u64 = 0;
+var cf_dict_key_callbacks_value: [64]u8 align(8) = .{0} ** 64;
 var sec_dummy_class: u64 = 0;
 var sec_dummy_class_identity: u64 = 0;
 var sec_dummy_import_identity: u64 = 0;
@@ -2759,6 +2785,31 @@ fn shim_CFDataGetLength(d: ?*anyopaque) callconv(.c) c_long {
     record("_CFDataGetLength");
     return cf.dataGetLength(d);
 }
+fn shim_CFDictionaryCreateMutable(_: ?*anyopaque, _: usize, _: ?*anyopaque, _: ?*anyopaque) callconv(.c) ?*anyopaque {
+    record("_CFDictionaryCreateMutable");
+    return cf.dictionaryCreateMutable(0);
+}
+fn shim_CFDictionaryCreateMutableCopy(_: ?*anyopaque, capacity: usize, src: ?*anyopaque) callconv(.c) ?*anyopaque {
+    record("_CFDictionaryCreateMutableCopy");
+    return cf.dictionaryCreateMutableCopy(capacity, src);
+}
+fn shim_CFDictionarySetValue(dict: ?*anyopaque, k: ?*anyopaque, v: ?*anyopaque) callconv(.c) void {
+    record("_CFDictionarySetValue");
+    cf.dictionarySetValue(dict, k, v);
+}
+fn shim_CFDictionaryGetCount(dict: ?*anyopaque) callconv(.c) c_long {
+    record("_CFDictionaryGetCount");
+    return cf.dictionaryGetCount(dict);
+}
+fn shim_CFDataCreateMutableCopy(_: ?*anyopaque, capacity: usize, src: ?*anyopaque) callconv(.c) ?*anyopaque {
+    record("_CFDataCreateMutableCopy");
+    return cf.dataCreateMutableCopy(capacity, src);
+}
+fn shim_CFDataCreateWithBytesNoCopy(_: ?*anyopaque, bytes: ?[*]const u8, len: usize, _: ?*anyopaque) callconv(.c) ?*anyopaque {
+    record("_CFDataCreateWithBytesNoCopy");
+    return cf.dataCreateWithBytesNoCopy(bytes, len);
+}
+
 fn shim_CFDictionaryCreate(_: ?*anyopaque, keys: ?[*]const ?*anyopaque, values: ?[*]const ?*anyopaque, count: usize, _: ?*const anyopaque, _: ?*const anyopaque) callconv(.c) ?*anyopaque {
     record("_CFDictionaryCreate");
     return cf.dictionaryCreate(keys, values, count);
@@ -5449,6 +5500,14 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_CFDictionaryGetValue", .linux_equiv = "corefoundation:dict", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFDictionaryGetValue) },
         .{ .darwin_symbol = "_CFDictionaryContainsKey", .linux_equiv = "corefoundation:dict", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFDictionaryContainsKey) },
         .{ .darwin_symbol = "_CFDictionaryGetValueIfPresent", .linux_equiv = "corefoundation:dict", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFDictionaryGetValueIfPresent) },
+        .{ .darwin_symbol = "_CFDictionaryCreateMutable", .linux_equiv = "corefoundation:dict", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFDictionaryCreateMutable) },
+        .{ .darwin_symbol = "_CFDictionaryCreateMutableCopy", .linux_equiv = "corefoundation:dict", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFDictionaryCreateMutableCopy) },
+        .{ .darwin_symbol = "_CFDictionarySetValue", .linux_equiv = "corefoundation:dict", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFDictionarySetValue) },
+        .{ .darwin_symbol = "_CFDictionaryGetCount", .linux_equiv = "corefoundation:dict", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFDictionaryGetCount) },
+        .{ .darwin_symbol = "_CFDataCreateMutableCopy", .linux_equiv = "corefoundation:data", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFDataCreateMutableCopy) },
+        .{ .darwin_symbol = "_CFDataCreateWithBytesNoCopy", .linux_equiv = "corefoundation:data", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFDataCreateWithBytesNoCopy) },
+        .{ .darwin_symbol = "_kCFAllocatorNull", .linux_equiv = "data:cf-dummy", .status = .REIMPLEMENTED, .address = @intFromPtr(&cf_allocator_null_value) },
+        .{ .darwin_symbol = "_kCFTypeDictionaryKeyCallBacks", .linux_equiv = "data:cf-dummy", .status = .REIMPLEMENTED, .address = @intFromPtr(&cf_dict_key_callbacks_value) },
         .{ .darwin_symbol = "_CFEqual", .linux_equiv = "corefoundation:equal", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFEqual) },
         .{ .darwin_symbol = "_CFErrorCopyDescription", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_CFErrorCopyDescription) },
         .{ .darwin_symbol = "_CFNumberCreate", .linux_equiv = "corefoundation:number", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFNumberCreate) },
@@ -5461,6 +5520,26 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_CFURLCreateFromFileSystemRepresentation", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_CFURLCreateFromFileSystemRepresentation) },
         .{ .darwin_symbol = "_CFURLCreateDataAndPropertiesFromResource", .linux_equiv = "stub:false", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_CFURLCreateDataAndProperties) },
         .{ .darwin_symbol = "_kSecAttrLabel", .linux_equiv = "data:sec-dummy", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&sec_dummy_attr_label) },
+        .{ .darwin_symbol = "_kSecAttrAccount", .linux_equiv = "data:sec-dummy", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&sec_dummy_attr_account) },
+        .{ .darwin_symbol = "_kSecAttrAuthenticationType", .linux_equiv = "data:sec-dummy", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&sec_dummy_attr_auth_type) },
+        .{ .darwin_symbol = "_kSecAttrAuthenticationTypeDefault", .linux_equiv = "data:sec-dummy", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&sec_dummy_attr_auth_type_default) },
+        .{ .darwin_symbol = "_kSecAttrPath", .linux_equiv = "data:sec-dummy", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&sec_dummy_attr_path) },
+        .{ .darwin_symbol = "_kSecAttrPort", .linux_equiv = "data:sec-dummy", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&sec_dummy_attr_port) },
+        .{ .darwin_symbol = "_kSecAttrProtocol", .linux_equiv = "data:sec-dummy", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&sec_dummy_attr_protocol) },
+        .{ .darwin_symbol = "_kSecAttrProtocolFTP", .linux_equiv = "data:sec-dummy", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&sec_dummy_proto_ftp) },
+        .{ .darwin_symbol = "_kSecAttrProtocolFTPS", .linux_equiv = "data:sec-dummy", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&sec_dummy_proto_ftps) },
+        .{ .darwin_symbol = "_kSecAttrProtocolHTTP", .linux_equiv = "data:sec-dummy", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&sec_dummy_proto_http) },
+        .{ .darwin_symbol = "_kSecAttrProtocolHTTPS", .linux_equiv = "data:sec-dummy", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&sec_dummy_proto_https) },
+        .{ .darwin_symbol = "_kSecAttrProtocolIMAP", .linux_equiv = "data:sec-dummy", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&sec_dummy_proto_imap) },
+        .{ .darwin_symbol = "_kSecAttrProtocolIMAPS", .linux_equiv = "data:sec-dummy", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&sec_dummy_proto_imaps) },
+        .{ .darwin_symbol = "_kSecAttrProtocolSMTP", .linux_equiv = "data:sec-dummy", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&sec_dummy_proto_smtp) },
+        .{ .darwin_symbol = "_kSecAttrServer", .linux_equiv = "data:sec-dummy", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&sec_dummy_attr_server) },
+        .{ .darwin_symbol = "_kSecClassInternetPassword", .linux_equiv = "data:sec-dummy", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&sec_dummy_class_internet) },
+        .{ .darwin_symbol = "_kSecMatchItemList", .linux_equiv = "data:sec-dummy", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&sec_dummy_match_item_list) },
+        .{ .darwin_symbol = "_kSecMatchLimitOne", .linux_equiv = "data:sec-dummy", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&sec_dummy_match_limit_one) },
+        .{ .darwin_symbol = "_kSecReturnAttributes", .linux_equiv = "data:sec-dummy", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&sec_dummy_return_attributes) },
+        .{ .darwin_symbol = "_kSecReturnData", .linux_equiv = "data:sec-dummy", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&sec_dummy_return_data) },
+        .{ .darwin_symbol = "_kSecValueData", .linux_equiv = "data:sec-dummy", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&sec_dummy_value_data) },
         .{ .darwin_symbol = "_kSecClass", .linux_equiv = "data:sec-dummy", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&sec_dummy_class) },
         .{ .darwin_symbol = "_kSecClassIdentity", .linux_equiv = "data:sec-dummy", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&sec_dummy_class_identity) },
         .{ .darwin_symbol = "_kSecImportItemIdentity", .linux_equiv = "data:sec-dummy", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&sec_dummy_import_identity) },
@@ -5475,8 +5554,11 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_SecCertificateGetTypeID", .linux_equiv = "stub:0", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
         .{ .darwin_symbol = "_SecIdentityCopyCertificate", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
         .{ .darwin_symbol = "_SecIdentityCreateWithCertificate", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
-        .{ .darwin_symbol = "_SecItemCopyMatching", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
+        .{ .darwin_symbol = "_SecItemCopyMatching", .linux_equiv = "stub:errSecItemNotFound", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_notfound) },
         .{ .darwin_symbol = "_SecItemImport", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
+        .{ .darwin_symbol = "_SecItemAdd", .linux_equiv = "stub:errSecItemNotFound", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_notfound) },
+        .{ .darwin_symbol = "_SecItemUpdate", .linux_equiv = "stub:errSecItemNotFound", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_notfound) },
+        .{ .darwin_symbol = "_SecItemDelete", .linux_equiv = "stub:errSecItemNotFound", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_notfound) },
         .{ .darwin_symbol = "_SecKeyCopyExternalRepresentation", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_null) },
         .{ .darwin_symbol = "_SecPolicyCreateSSL", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_null) },
         .{ .darwin_symbol = "_SecTrustCopyPublicKey", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_null) },
