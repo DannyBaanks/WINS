@@ -77,6 +77,15 @@ fn isMachOFile(path: []const u8, allocator: std.mem.Allocator) bool {
 fn collectMachOFiles(allocator: std.mem.Allocator, dir_path: []const u8, out: *std.ArrayList([]const u8)) !void {
     const c_dir = try allocator.dupeZ(u8, dir_path);
     defer allocator.free(c_dir);
+    // A single Mach-O file is a valid corpus entry (wins_macho_corpus foo.bin),
+    // which doubles as the per-binary imports inventory.
+    var self_st: c_fs.struct_stat = undefined;
+    if (c_fs.lstat(c_dir.ptr, &self_st) == 0 and (self_st.st_mode & c_fs.S_IFMT) == c_fs.S_IFREG) {
+        if (isMachOFile(dir_path, allocator)) {
+            try out.append(allocator, try allocator.dupe(u8, dir_path));
+        }
+        return;
+    }
     const dp = c_fs.opendir(c_dir.ptr) orelse return;
     defer _ = c_fs.closedir(dp);
 

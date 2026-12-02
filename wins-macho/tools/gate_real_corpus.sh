@@ -67,13 +67,37 @@ case "$stats_line" in
     *)                bad "stats: $stats_line" ;;
 esac
 
-# 4. tree: directory listing and --version both exit 0.
+# 4. jq: real filter through oniguruma.
+JQ="$CORPUS/jq/1.7.1/bin/jq"
+if [ -x "$JQ" ]; then
+    jqver="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$JQ" --version)"
+    [ "$jqver" = "jq-1.7.1" ] && ok "jq --version: $jqver" || bad "jq --version: $jqver"
+    printf '{"a":[1,2,3]}\n' > "$TMP/j.json"
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$JQ" -c '.a|add' "$TMP/j.json")"
+    [ "$out" = "6" ] && ok "jq filter .a|add == 6" || bad "jq filter returned: $out"
+else
+    bad "jq missing from corpus"
+fi
+
+# 5. gzip: loader compresses, native gzip decompresses.
+GZ="$CORPUS/gzip/1.13/bin/gzip"
+if [ -x "$GZ" ] && command -v gzip >/dev/null; then
+    head -c 200000 /dev/urandom | base64 > "$TMP/g.txt"
+    "$LOADER" --quiet --no-evidence "$GZ" -9 -c "$TMP/g.txt" > "$TMP/g.gz" 2>/dev/null
+    if gzip -d -c "$TMP/g.gz" | cmp -s - "$TMP/g.txt"; then
+        ok "gzip: loader compress -> native decompress"
+    else
+        bad "gzip roundtrip"
+    fi
+fi
+
+# 6. tree: directory listing and --version both exit 0.
 ./zig-out/bin/wins_macho --quiet --no-evidence "$TREE" -L 1 "$CORPUS/tree" >/dev/null 2>&1 &&
     ok "tree -L 1" || bad "tree -L 1"
 ./zig-out/bin/wins_macho --quiet --no-evidence "$TREE" --version >/dev/null 2>&1 &&
     ok "tree --version" || bad "tree --version"
 
-# 5. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
+# 7. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
 if [ -n "$ORACLE" ]; then
     line="$(./zig-out/bin/wins_macho_diff --loader ./zig-out/bin/wins_macho --macho "$SQLITE3" \
         --oracle "$ORACLE" --mode sql --iterations 100 --seed 20261201 :memory: 2>&1 | tail -1)"

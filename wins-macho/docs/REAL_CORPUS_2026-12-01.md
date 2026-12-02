@@ -8,6 +8,9 @@ The fixtures (`fixtures/target_*`) are hand-written probes. This note covers the
 next step: software that was compiled by a normal macOS toolchain, links real
 system dylibs, uses Homebrew's prefix, and was never written to be emulated.
 
+The corpus has since grown to 11 bottles / 48 executables; the measured
+blockers and the next frontier are in [`GAP_2026-12-02.md`](GAP_2026-12-02.md).
+
 ## Corpus
 
 | Tool | Bottle | Binary SHA-256 | Size | Built with |

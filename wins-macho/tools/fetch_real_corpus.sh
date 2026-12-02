@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # Fetch the pinned macOS x86_64 (Sonoma, amd64) Homebrew bottles used as the
-# WINS-MachO "real-world" corpus. Nothing proprietary is vendored in the repo:
+# WINS-MachO real-world corpus. Nothing proprietary is vendored in the repo:
 # this script reconstructs the exact bytes (SHA-256 pinned) from public GHCR.
 #
 # Usage: tools/fetch_real_corpus.sh [prefix]
 #   prefix defaults to zig-out/real-corpus (inside the build dir, gitignored).
 #   Keeping it relative is deliberate: evidence then records portable paths.
 #
-# Provenance (all blobs are OCI layers of ghcr.io/homebrew/core/<formula>):
-#   sqlite 3.46.0  bottle tag 3.46.0.sonoma  layer sha256:f5991da9...c1ea9
-#   tree   2.3.2   bottle tag 2.3.2.sonoma   layer sha256:0d8db41e...fcd74
+# Layout produced:
+#   <prefix>/<formula>/<version>/...        extracted bottles
+#   <prefix>/lib/*.dylib                    symlink farm (one --lib-dir for the loader)
+#
+# Provenance: every layer digest below is the OCI layer of
+# ghcr.io/homebrew/core/<formula> for the tag "<ref>.sonoma" (darwin/amd64).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -21,47 +24,78 @@ ghcr_token() {
         python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])'
 }
 
-fetch_layer() { # repo digest outfile expected_sha256
-    local repo="$1" digest="$2" out="$3" want="$4"
+# formula|ref|layer-sha256|tarball name
+BOTTLES=(
+    "sqlite|3.46.0.sonoma|f5991da95d03429faaa777f0475959b8b2ae11a46e47b4d013e8e428443c1ea9|sqlite-3.46.0.sonoma.tar.gz"
+    "tree|2.3.2.sonoma|0d8db41e5e26a0ffd2b7b0df8a8e0dd43a24f458ed34e2bf16352271066fcd74|tree-2.3.2.sonoma.tar.gz"
+    "oniguruma|6.9.10.sonoma|174fa500f45c9421915e22c34f51abc2849cbce2c05b64f013e4949bf2edd7e0|oniguruma-6.9.10.sonoma.tar.gz"
+    "jq|1.7.1.sonoma|b68d33a5e3c79a0f457d96de1ad1f200c05314f5fea9244d712847c92032b5f7|jq-1.7.1.sonoma.tar.gz"
+    "ripgrep|14.1.0.sonoma|35ee71e72b612f0cc7748ff0e58b4cdfeec0693c83df6f553d9be1160cc7ba74|ripgrep-14.1.0.sonoma.tar.gz"
+    "curl|8.8.0.sonoma|f658e4e63d62acf2d42b63393291ba780e693e994c54a26b1df5de61a2b874ca|curl-8.8.0.sonoma.tar.gz"
+    "wget|1.24.5.sonoma|034528edb247df85f90997aca6a51ddb988a880af6bb571b8473de1702a887af|wget-1.24.5.sonoma.tar.gz"
+    "less|661.sonoma|d02a9931e1d951074b1cd9c3ca54f974e67a0153c78764f913246712c188dd2a|less-661.sonoma.tar.gz"
+    "gzip|1.13.sonoma|9ff2ea3868d2d3841cc503217762ead7418a2ba798afec54acb075af2e20945e|gzip-1.13.sonoma.tar.gz"
+    "zstd|1.5.6.sonoma|09953f22fd56bc85e0d7ceac8de7e35ed622f3affe78dd782154e5e21623037b|zstd-1.5.6.sonoma.tar.gz"
+    "nano|8.0.sonoma|b6742b64675f000c999755604e57af1e36eb316986df5595d50a2559612efc87|nano-8.0.sonoma.tar.gz"
+    "gettext|0.22.5.sonoma|13492dddf82cad8dcb20d1c6375138a0712ce8e3c25b612256672446175c9727|gettext-0.22.5.sonoma.tar.gz"
+    "ncurses|6.5.sonoma|eb22b3753261f99aa36f5d9e1511a0bca5ea70cd645f7068af2ac5514aafd6a7|ncurses-6.5.sonoma.tar.gz"
+    "pcre2|10.44.sonoma|c39e89e49f9ab7a8b5ae5efcdd38b27df9003e62a045b336117041da939d3136|pcre2-10.44.sonoma.tar.gz"
+)
+
+fetch_layer() { # formula digest-hex outfile
+    local repo="$1" digest="$2" out="$3"
+    local want="${digest#sha256:}"
     if [ -f "$out" ] && [ "$(sha256sum "$out" | cut -d' ' -f1)" = "$want" ]; then
         echo "already present: $out"
         return
     fi
-    echo "fetching $repo layer ${digest:0:19}..."
+    echo "fetching $repo layer sha256:${want:0:12}..."
     local token
     token="$(ghcr_token "$repo")"
     curl -fsSL -H "Authorization: Bearer $token" \
-        "https://ghcr.io/v2/homebrew/core/$repo/blobs/$digest" -o "$out"
+        "https://ghcr.io/v2/homebrew/core/$repo/blobs/sha256:$want" -o "$out"
     local got
     got="$(sha256sum "$out" | cut -d' ' -f1)"
     [ "$got" = "$want" ] || { echo "sha256 mismatch for $out: $got != $want" >&2; exit 1; }
 }
 
-fetch_layer sqlite \
-    sha256:f5991da95d03429faaa777f0475959b8b2ae11a46e47b4d013e8e428443c1ea9 \
-    "$PREFIX/sqlite-3.46.0.sonoma.tar.gz" \
-    f5991da95d03429faaa777f0475959b8b2ae11a46e47b4d013e8e428443c1ea9
-fetch_layer tree \
-    sha256:0d8db41e5e26a0ffd2b7b0df8a8e0dd43a24f458ed34e2bf16352271066fcd74 \
-    "$PREFIX/tree-2.3.2.sonoma.tar.gz" \
-    0d8db41e5e26a0ffd2b7b0df8a8e0dd43a24f458ed34e2bf16352271066fcd74
+for entry in "${BOTTLES[@]}"; do
+    IFS='|' read -r formula ref digest tarball <<<"$entry"
+    fetch_layer "$formula" "sha256:$digest" "$PREFIX/$tarball"
+    tar -xzf "$PREFIX/$tarball" -C "$PREFIX"
+done
 
-tar -xzf "$PREFIX/sqlite-3.46.0.sonoma.tar.gz" -C "$PREFIX"
-tar -xzf "$PREFIX/tree-2.3.2.sonoma.tar.gz" -C "$PREFIX"
+# Symlink farm: one --lib-dir for every bottle dylib. Absolute targets so the
+# links keep working from any cwd.
+rm -rf "$PREFIX/lib"
+mkdir -p "$PREFIX/lib"
+shopt -s nullglob
+for f in "$PREFIX"/*/*/lib/*.dylib; do
+    ln -sfn "$(realpath "$f")" "$PREFIX/lib/$(basename "$f")"
+done
+shopt -u nullglob
 
-SQLITE3="$PREFIX/sqlite/3.46.0/bin/sqlite3"
-TREE="$PREFIX/tree/2.3.2/bin/tree"
-
-check() { # path expected
+check() { # path expected-sha
     local got
     got="$(sha256sum "$1" | cut -d' ' -f1)"
-    if [ "$got" = "$2" ]; then echo "ok  $1  $got"; else echo "BAD $1  $got != $2" >&2; return 1; fi
+    if [ "$got" = "$2" ]; then echo "ok  $1"; else echo "BAD $1 ($got != $2)" >&2; return 1; fi
 }
 
-check "$SQLITE3" 4fe9e9b3b69e4b5dad1a70777a21f426d64c3db00b96e5d678ddc656949b29cf
-check "$TREE" a09ca6fad069d53e93cb2aa81ec38bebfb81bbb0a2a29817ceb187368d69f374
+check "$PREFIX/sqlite/3.46.0/bin/sqlite3"       4fe9e9b3b69e4b5dad1a70777a21f426d64c3db00b96e5d678ddc656949b29cf
+check "$PREFIX/tree/2.3.2/bin/tree"             a09ca6fad069d53e93cb2aa81ec38bebfb81bbb0a2a29817ceb187368d69f374
+check "$PREFIX/jq/1.7.1/bin/jq"                 4ee82f7c9f9c436781d15d1045f34ae79d63f45a624baeac71a9f42390ee4eda
+check "$PREFIX/ripgrep/14.1.0/bin/rg"           eff27241c79a9dfaf0006969fc7f5cea9f20810f7bb43e8b07ff4baee94fe7cf
+check "$PREFIX/curl/8.8.0/bin/curl"             6eea133a80bc63140f55af372c400bf3e8512b3a194903a0533e8f56a291d110
+check "$PREFIX/wget/1.24.5/bin/wget"            a1857a78de69b58560bfa4092ebb22f48231539ebb7fc37ace09ea42fe61e352
+check "$PREFIX/less/661/bin/less"               277dbbd3abe957cce30d86788576260e74d68ccafee6a53e37b8a93f91fe7560
+check "$PREFIX/gzip/1.13/bin/gzip"              6298f937034ef73818cbfc4c334443856fd9b18b62adc05e2ec6e12588ef0bf4
+check "$PREFIX/zstd/1.5.6/bin/zstd"             926d59bb471af9e303b2fa9f6c699cdf7f4b75fb4f411e028e7665db67546969
+check "$PREFIX/nano/8.0/bin/nano"               6bc8ac84fd2214e471b35b2841a14b579cffc50de29dd845ef6192449515c635
+check "$PREFIX/oniguruma/6.9.10/lib/libonig.5.dylib" e898e333cf018142538a787f543f52f2ff0436f2288fa4c977802ba9f34e4e68
+check "$PREFIX/gettext/0.22.5/lib/libintl.8.dylib" dcaf63ff7ffb4124cb3f692e7f558264805d6a1b9c694b5a442d12132a503ac3
+check "$PREFIX/ncurses/6.5/lib/libncursesw.6.dylib" 105305356e1dfcec28c8b959871c92be661f92f734c709f2ed5b0d6e0ae5eea5
+check "$PREFIX/pcre2/10.44/lib/libpcre2-8.0.dylib" b9646bbfa32b5191320abbe50a5158a61a27ea5eed5b518192a834783f44334a
 
 echo
 echo "corpus ready under $PREFIX"
-echo "  $SQLITE3   (SQLite 3.46.0 CLI, macOS 14.4 / clang 15.3)"
-echo "  $TREE      (tree 2.3.2, macOS Sonoma)"
+echo "  loader flag: --lib-dir $PREFIX/lib"

@@ -141,6 +141,8 @@ pub fn runTarget(allocator: std.mem.Allocator, io: std.Io, opts: RunOptions) !c_
     };
 
     tracer.record(.TRANSFER_CONTROL, "rip=0x{x} seccomp_trap={}", .{ entry_addr, seccomp_ok });
+    shims.setNsArgs(@intCast(total_argc), @ptrCast(c_argv.ptr));
+    shims.setMainImage(allocator, ctx.image_base, ctx.slide, opts.target_path);
     dyld.runInitializers(ctx.argc, ctx.argv, ctx.envp, ctx.apple);
     const rc = entry.transferControl(ctx);
     shims.runMachoAtexitHandlers();
