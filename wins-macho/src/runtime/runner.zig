@@ -19,6 +19,11 @@ pub const RunOptions = struct {
     stats: bool = false,
 };
 
+// Darwin x86_64 keeps its thread pointer in %gs; Linux keeps TLS in %fs and
+// leaves %gs at 0. Guest code (Go's runtime writes gs:0x30, extern TLS, ...)
+// faults with GS=0, so give every guest a zeroed Darwin-style TLS block.
+var guest_gs_block: [4096]u8 align(16) = [_]u8{0} ** 4096;
+
 var rt_allocator: ?std.mem.Allocator = null;
 var rt_io: ?std.Io = null;
 var rt_lib_dirs: []const []const u8 = &.{};
@@ -102,7 +107,7 @@ pub fn runTarget(allocator: std.mem.Allocator, io: std.Io, opts: RunOptions) !c_
     tracer.record(.IMAGE_MAPPED, "base=0x{x} slide={d} segs={d}", .{ mapped.actual_base, mapped.slide, mapped.mappings.len });
 
     const entry_addr = mapped.entry_address orelse return error.MissingEntryPoint;
-    const entryoff = mapped.parsed.main_entry.?.entryoff;
+    const entryoff = if (mapped.parsed.main_entry) |me| me.entryoff else 0;
     tracer.record(.ENTRYPOINT_RESOLVED, "entryoff=0x{x} entry_address=0x{x}", .{ entryoff, entry_addr });
 
     var dyld = resolver.DyldContext.init(allocator, io, opts.target_path);
@@ -195,6 +200,40 @@ pub fn runTarget(allocator: std.mem.Allocator, io: std.Io, opts: RunOptions) !c_
         }
     }
     tracer.record(.TRANSFER_CONTROL, "rip=0x{x} seccomp_trap={}", .{ entry_addr, seccomp_ok });
+    if (mapped.parsed.main_entry == null and mapped.parsed.unixthread_entry != null) {
+        // Darwin keeps the thread pointer in %gs; Linux leaves %gs at 0.
+        _ = std.os.linux.syscall2(.arch_prctl, 0x1001, @intFromPtr(&guest_gs_block));
+        // LC_UNIXTHREAD: the entry reads argc from the stack, not from registers.
+        var stack_buf: [512 * 1024]u8 align(16) = undefined;
+        var env_count: usize = 0;
+        while (c_envp[env_count] != null) : (env_count += 1) {}
+        const total = 1 + total_argc + 1 + env_count + 1 + 2;
+        var slot_index: usize = stack_buf.len / @sizeOf(usize) - total;
+        if ((slot_index * @sizeOf(usize)) % 16 != 0) slot_index -= 1;
+        const slots: [*]usize = @ptrCast(@alignCast(&stack_buf));
+        var k: usize = 0;
+        slots[k] = @intCast(total_argc);
+        k += 1;
+        var a: usize = 0;
+        while (a < total_argc) : (a += 1) {
+            slots[k] = @intFromPtr(c_argv[a]);
+            k += 1;
+        }
+        slots[k] = 0;
+        k += 1;
+        var e: usize = 0;
+        while (e < env_count) : (e += 1) {
+            slots[k] = @intFromPtr(c_envp[e]);
+            k += 1;
+        }
+        slots[k] = 0;
+        k += 1;
+        slots[k] = @intFromPtr(apple_arr[0]);
+        k += 1;
+        slots[k] = 0;
+        k += 1;
+        entry.enterUnixThread(entry_addr, @intFromPtr(&slots[0]));
+    }
     rt_allocator = allocator;
     rt_io = io;
     rt_lib_dirs = opts.lib_dirs;

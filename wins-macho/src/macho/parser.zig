@@ -40,6 +40,7 @@ pub const ParsedMachO = struct {
     dylibs: []ParsedDylib,
     rpaths: [][]const u8,
     main_entry: ?types.EntryPointCommand,
+    unixthread_entry: ?u64,
     dyld_info: ?types.DyldInfoCommand,
     exports_trie: ?types.LinkeditDataCommand,
     chained_fixups: ?types.LinkeditDataCommand,
@@ -151,6 +152,7 @@ fn parseWithOptions(allocator: std.mem.Allocator, raw_input: []const u8, allow_a
     errdefer rpaths.deinit(allocator);
 
     var main_entry: ?types.EntryPointCommand = null;
+    var unixthread_entry: ?u64 = null;
     var dyld_info: ?types.DyldInfoCommand = null;
     var exports_trie: ?types.LinkeditDataCommand = null;
     var chained_fixups: ?types.LinkeditDataCommand = null;
@@ -223,6 +225,18 @@ fn parseWithOptions(allocator: std.mem.Allocator, raw_input: []const u8, allow_a
             types.LC_MAIN => {
                 if (lc.cmdsize != @sizeOf(types.EntryPointCommand)) return error.InvalidCmdSize;
                 main_entry = try readStruct(types.EntryPointCommand, data, cursor);
+            },
+            types.LC_UNIXTHREAD => {
+                // Go and older toolchains put the entry point in the thread state
+                // instead of LC_MAIN. x86_THREAD_STATE64 (flavor 4) stores rip at
+                // index 16 after the 16-byte flavor/count header.
+                if (lc.cmdsize >= 16 + 8 * 17) {
+                    const flavor = std.mem.readInt(u32, data[cursor + 8 ..][0..4], .little);
+                    const count = std.mem.readInt(u32, data[cursor + 12 ..][0..4], .little);
+                    if (flavor == 4 and count >= 17) {
+                        unixthread_entry = std.mem.readInt(u64, data[cursor + 16 + 8 * 16 ..][0..8], .little);
+                    }
+                }
             },
             types.LC_LOAD_DYLIB, types.LC_LOAD_WEAK_DYLIB, types.LC_REEXPORT_DYLIB => {
                 if (lc.cmdsize < @sizeOf(types.DylibCommand)) return error.InvalidCmdSize;
@@ -309,6 +323,7 @@ fn parseWithOptions(allocator: std.mem.Allocator, raw_input: []const u8, allow_a
         .dylibs = try dylibs.toOwnedSlice(allocator),
         .rpaths = try rpaths.toOwnedSlice(allocator),
         .main_entry = main_entry,
+        .unixthread_entry = unixthread_entry,
         .dyld_info = dyld_info,
         .exports_trie = exports_trie,
         .chained_fixups = chained_fixups,

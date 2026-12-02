@@ -1,0 +1,12 @@
+# Go runtime startup under WINS-MachO (raw)
+# date: 2026-12-02T06:19:49-06:00
+# built with: GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build (go1.23.1)
+# binary sha256: 1d9941ee0f03c0289e1ed33d9615a9578b93899560ed72c5ec2b0895ffd3fa09
+# entry: LC_UNIXTHREAD (no LC_MAIN), rip=0x106c8e0
+
+$ wins_macho gtest
+
+=== WINS-MACHO CRASH / BOUNDARY ===
+signal=16 rip=0x76a9d5ca4a4c module=ld-linux-x86-64.so.2 module_off=0x26a4c base=0x76a9d4ddf000 off=0xec5a4c rsp=0x7ffc35a70008 addr=0x3e8002cf645
+rax=0x76a98dafe680 rdi=0x76a98daf5fe0 rsi=0x13d0158 rdx=0x76a98dafe640
+last_event=SIGNAL last_shim=_mach_absolute_time

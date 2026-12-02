@@ -227,6 +227,7 @@ pub fn installSignalHandlers() void {
     _ = linux.sigaction(linux.SIG.BUS, &act, null);
     _ = linux.sigaction(linux.SIG.SYS, &act, null);
     _ = linux.sigaction(linux.SIG.ABRT, &act, null);
+    _ = linux.sigaction(linux.SIG.STKFLT, &act, null); // stack faults (Go thread TLS)
 }
 
 // Install seccomp-bpf filter that traps syscalls with nr >= 0x1000000 (Darwin BSD / Mach traps)

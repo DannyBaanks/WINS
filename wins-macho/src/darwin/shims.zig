@@ -1146,11 +1146,32 @@ fn shim_clock_gettime(darwin_clk_id: c_int, tp: *std.c.timespec) callconv(.c) c_
     return clock_gettime(linux_clk, tp);
 }
 
+// Darwin PTHREAD_CREATE_JOINABLE=1 / DETACHED=2; Linux 0 / 1.
+fn shim_pthread_attr_setdetachstate(attr: *anyopaque, dstate: c_int) callconv(.c) c_int {
+    record("_pthread_attr_setdetachstate");
+    const lx: c_int = switch (dstate) {
+        1 => 0,
+        2 => 1,
+        else => dstate,
+    };
+    return pthread_attr_setdetachstate(attr, lx);
+}
+
+fn shim_pthread_attr_getdetachstate(attr: *anyopaque, out: *c_int) callconv(.c) c_int {
+    record("_pthread_attr_getdetachstate");
+    var lx: c_int = 0;
+    const rc = pthread_attr_getdetachstate(attr, &lx);
+    out.* = if (lx == 1) 2 else 1;
+    return rc;
+}
+
 fn shim_pthread_create(thread: *usize, attr: ?*const anyopaque, start_routine: *const anyopaque, arg: ?*anyopaque) callconv(.c) c_int {
     record("_pthread_create");
     // Note: Darwin pthread_attr_t differs in layout from glibc; ignore non-null custom attr for minimal probe
     _ = attr;
-    return pthread_create(thread, null, start_routine, arg);
+    const rc = pthread_create(thread, null, start_routine, arg);
+    if (shim_log_enabled) std.debug.print("[pthread_create] rc={d} errno={d}\n", .{ rc, __errno_location().* });
+    return rc;
 }
 
 fn shim_pthread_join(thread: usize, retval: ?*?*anyopaque) callconv(.c) c_int {
@@ -2114,10 +2135,34 @@ fn shim_if_nametoindex(name: [*:0]const u8) callconv(.c) c_uint {
     return if_nametoindex(name);
 }
 
-fn shim_sysctl(_: [*]c_int, _: c_uint, _: ?*anyopaque, _: ?*usize, _: ?*anyopaque, _: usize) callconv(.c) c_int {
+fn shim_sysctl(name: [*]c_int, namelen: c_uint, oldp: ?*anyopaque, oldlenp: ?*usize, _: ?*anyopaque, _: usize) callconv(.c) c_int {
     record("_sysctl");
+    if (namelen >= 2 and name[0] == 6) { // CTL_HW
+        const out = oldp orelse {
+            __errno_location().* = 22;
+            return -1;
+        };
+        switch (name[1]) {
+            7 => { // HW_PAGESIZE
+                @as(*c_int, @ptrCast(@alignCast(out))).* = 4096;
+                if (oldlenp) |lp| lp.* = 4;
+                return 0;
+            },
+            3 => { // HW_NCPU
+                @as(*c_int, @ptrCast(@alignCast(out))).* = @intCast(sysconf(84)); // _SC_NPROCESSORS_ONLN
+                if (oldlenp) |lp| lp.* = 4;
+                return 0;
+            },
+            24 => { // HW_MEMSIZE
+                @as(*u64, @ptrCast(@alignCast(out))).* = @intCast(sysconf(85) * 4096); // _SC_PHYS_PAGES * page
+                if (oldlenp) |lp| lp.* = 8;
+                return 0;
+            },
+            else => {},
+        }
+    }
     // Darwin CTL_* MIB values do not match Linux; refuse instead of lying.
-    __errno_location().* = 95; // ENOTSUP
+    __errno_location().* = 2; // ENOENT
     return -1;
 }
 
@@ -2300,9 +2345,25 @@ fn shim_pthread_sigmask(how: c_int, dset: ?*const u32, doset: ?*u32) callconv(.c
         lx_set = darwinSigsetToLinux(d.*);
         break :blk &lx_set;
     } else null;
-    const rc = pthread_sigmask(how, set_ptr, if (doset != null) &lx_old else null);
+    // Map Darwin SIG_BLOCK/UNBLOCK/SETMASK (1/2/3) to Linux (0/1/2) and use the
+    // raw rt_sigprocmask syscall; glibc's pthread_sigmask rejected the Darwin
+    // numbering with EINVAL during Go's startup.
+    const lx_how: u32 = switch (how) {
+        1 => 0,
+        2 => 1,
+        3 => 2,
+        else => {
+            __errno_location().* = 22;
+            return 22;
+        },
+    };
+    const set_arg: ?*const [1]c_ulong = if (set_ptr) |sp| @ptrCast(@alignCast(sp)) else null;
+    const old_arg: ?*[1]c_ulong = if (doset != null) @ptrCast(&lx_old) else null;
+    const lrc = std.os.linux.sigprocmask(lx_how, set_arg, old_arg);
+    const sres: isize = @bitCast(lrc);
+    if (shim_log_enabled) std.debug.print("[sigmask] how={d} dset=0x{x} rc={d}\n", .{ how, if (dset) |d| d.* else 0, sres });
     if (doset) |d| d.* = linuxSigsetToDarwin(lx_old);
-    return rc;
+    return if (sres < 0) @intCast(-sres) else 0;
 }
 
 fn shim_readdir_r(dirp: ?*anyopaque, entry: ?*fs_shim.DarwinDirent64, result: ?*?*fs_shim.DarwinDirent64) callconv(.c) c_int {
@@ -4966,8 +5027,8 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_posix_spawnattr_getpgroup", .linux_equiv = "reimplemented:0", .status = .THIN_SHIM, .address = @intFromPtr(&shim_psattr_getpgroup) },
         .{ .darwin_symbol = "_pthread_attr_init", .linux_equiv = "libc:pthread_attr_init(64B guest > 56B glibc)", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_attr_init) },
         .{ .darwin_symbol = "_pthread_attr_destroy", .linux_equiv = "libc:pthread_attr_destroy", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_attr_destroy) },
-        .{ .darwin_symbol = "_pthread_attr_setdetachstate", .linux_equiv = "libc:pthread_attr_setdetachstate", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_attr_setdetachstate) },
-        .{ .darwin_symbol = "_pthread_attr_getdetachstate", .linux_equiv = "libc:pthread_attr_getdetachstate", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_attr_getdetachstate) },
+        .{ .darwin_symbol = "_pthread_attr_setdetachstate", .linux_equiv = "libc:pthread_attr_setdetachstate(2->1)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_attr_setdetachstate) },
+        .{ .darwin_symbol = "_pthread_attr_getdetachstate", .linux_equiv = "libc:pthread_attr_getdetachstate(1->2)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_attr_getdetachstate) },
         .{ .darwin_symbol = "_pthread_attr_setstacksize", .linux_equiv = "libc:pthread_attr_setstacksize", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_attr_setstacksize) },
         .{ .darwin_symbol = "_pthread_attr_setguardsize", .linux_equiv = "libc:pthread_attr_setguardsize", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_attr_setguardsize) },
         .{ .darwin_symbol = "_pthread_attr_getguardsize", .linux_equiv = "libc:pthread_attr_getguardsize", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_attr_getguardsize) },
