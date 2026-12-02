@@ -165,7 +165,7 @@ if [ -x "$WGET" ] && command -v python3 >/dev/null; then
     PORT=$((18000 + ($$ % 1000)))
     mkdir -p "$TMP/www"
     printf 'wins-macho-http-ok\n' > "$TMP/www/probe.txt"
-    ( cd "$TMP/www" && python3 -m http.server "$PORT" --bind 127.0.0.1 >/dev/null 2>&1 ) &
+    python3 -m http.server "$PORT" --bind 127.0.0.1 --directory "$TMP/www" >/dev/null 2>&1 &
     SRV=$!
     for _ in $(seq 1 50); do (exec 3<>/dev/tcp/127.0.0.1/$PORT) 2>/dev/null && break; sleep 0.1; done
     body="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$WGET" -qO- "http://127.0.0.1:$PORT/probe.txt" 2>/dev/null)"

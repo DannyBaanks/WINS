@@ -237,6 +237,17 @@ pub fn runTarget(allocator: std.mem.Allocator, io: std.Io, opts: RunOptions) !c_
     rt_lib_dirs = opts.lib_dirs;
     shims.rt_dlopen_hook = &rtDlopen;
     shims.rt_dlsym_hook = &rtDlsym;
+    // If the target lives in a Homebrew-style <root>/<formula>/<version>/bin/
+    // layout, remember the root so /usr/local/Cellar paths can be redirected.
+    if (std.c.getenv("WINS_MACHO_BREW_RELOC") != null) {
+        const bin_dir = std.fs.path.dirname(opts.target_path) orelse "";
+        if (std.mem.eql(u8, std.fs.path.basename(bin_dir), "bin")) {
+            const ver_dir = std.fs.path.dirname(bin_dir) orelse "";
+            const name_dir = std.fs.path.dirname(ver_dir) orelse "";
+            const root = std.fs.path.dirname(name_dir) orelse "";
+            if (root.len > 0) shims.setBrewPrefix(root);
+        }
+    }
     shims.setNsArgs(@intCast(total_argc), @ptrCast(c_argv));
     shims.setMainImage(allocator, ctx.image_base, ctx.slide, opts.target_path);
     dyld.runInitializers(ctx.argc, ctx.argv, ctx.envp, ctx.apple);

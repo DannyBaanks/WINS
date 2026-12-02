@@ -611,7 +611,7 @@ pub fn initGlobals() void {
 
 // Darwin FILE* shims (wrap/unwrap + sync _r/_w/_flags/_file)
 fn shim_fopen(path: [*:0]const u8, mode: [*:0]const u8) callconv(.c) ?*anyopaque {
-    return wrapLinuxFile(fopen(path, mode));
+    return wrapLinuxFile(fopen(rewriteBrewPath(path), mode));
 }
 
 fn shim_fdopen(fd: c_int, mode: [*:0]const u8) callconv(.c) ?*anyopaque {
@@ -2381,6 +2381,47 @@ fn shim_kqueue() callconv(.c) c_int {
 fn shim_kevent(kqueue_fd: c_int, changelist: ?[*]const kq.Kevent, nchanges: c_int, eventlist: ?[*]kq.Kevent, nevents: c_int, timeout: ?*const std.c.timespec) callconv(.c) c_int {
     record("_kevent");
     return kq.kevent(kqueue_fd, changelist, nchanges, eventlist, nevents, timeout);
+}
+
+fn rewriteBrewAlloc(arg: [*:0]const u8) ?[*:0]const u8 {
+    const root = brew_prefix orelse return null;
+    const marker = "/usr/local/Cellar/";
+    const text = std.mem.span(arg);
+    const idx = std.mem.indexOf(u8, text, marker) orelse return null;
+    const out_len = text.len - marker.len + root.len + 1;
+    const buf = std.heap.c_allocator.alloc(u8, out_len + 1) catch return null;
+    @memcpy(buf[0..idx], text[0..idx]);
+    @memcpy(buf[idx .. idx + root.len], root);
+    buf[idx + root.len] = '/';
+    @memcpy(buf[idx + root.len + 1 .. out_len], text[idx + marker.len ..]);
+    buf[out_len] = 0;
+    return @ptrCast(buf.ptr);
+}
+
+fn execWithBrewPaths(path: [*:0]const u8, argv: [*:null]const ?[*:0]const u8, envp: ?[*:null]const ?[*:0]const u8) c_int {
+    const lx_path = rewriteBrewPath(path);
+    var new_argv: [128]?[*:0]const u8 = undefined;
+    var i: usize = 0;
+    var count: usize = 0;
+    while (argv[i]) |a| : (i += 1) {
+        if (i + 1 >= new_argv.len) break;
+        new_argv[i] = rewriteBrewAlloc(a) orelse a;
+        count = i + 1;
+    }
+    new_argv[count] = null;
+    const argv_c: [*c]const [*c]u8 = @ptrCast(&new_argv);
+    if (envp) |e| return execve(lx_path, argv_c, @ptrCast(e));
+    return execv(lx_path, argv_c);
+}
+
+fn shim_execve(path: [*:0]const u8, argv: [*:null]const ?[*:0]const u8, envp: [*:null]const ?[*:0]const u8) callconv(.c) c_int {
+    record("_execve");
+    return execWithBrewPaths(path, argv, envp);
+}
+
+fn shim_execv(path: [*:0]const u8, argv: [*:null]const ?[*:0]const u8) callconv(.c) c_int {
+    record("_execv");
+    return execWithBrewPaths(path, argv, null);
 }
 
 fn shim_deny_syscall_generic() callconv(.c) c_int {
@@ -4379,16 +4420,59 @@ pub fn translateDarwinOpenFlags(darwin_flags: c_int) c_int {
     return @bitCast(out);
 }
 
+pub var brew_prefix: ?[]const u8 = null;
+
+pub fn setBrewPrefix(root: []const u8) void {
+    const copy = std.heap.c_allocator.dupe(u8, root) catch return;
+    brew_prefix = copy;
+}
+
+threadlocal var brew_path_buf: [1024]u8 = undefined;
+
+/// Bottles bake `/usr/local/Cellar/<formula>/<version>/...` into binaries and
+/// helper scripts; redirect those paths into the extracted corpus root.
+fn rewriteBrewPath(pathz: [*:0]const u8) [*:0]const u8 {
+    const root = brew_prefix orelse return pathz;
+    const p = std.mem.span(pathz);
+    const marker = "/usr/local/Cellar/";
+    if (!std.mem.startsWith(u8, p, marker)) return pathz;
+    const rest = p[marker.len..];
+    const total = root.len + 1 + rest.len;
+    if (total >= brew_path_buf.len) return pathz;
+    @memcpy(brew_path_buf[0..root.len], root);
+    brew_path_buf[root.len] = '/';
+    @memcpy(brew_path_buf[root.len + 1 .. total], rest);
+    brew_path_buf[total] = 0;
+    return @ptrCast(&brew_path_buf);
+}
+
+fn rewriteBrewInline(text: *const [1024]u8) ?[*:0]const u8 {
+    const root = brew_prefix orelse return null;
+    const span = std.mem.sliceTo(text, 0);
+    const marker = "/usr/local/Cellar/";
+    const idx = std.mem.indexOf(u8, span, marker) orelse return null;
+    const prefix_len = idx + marker.len;
+    const total = idx + root.len + 1 + (span.len - prefix_len);
+    if (total >= brew_path_buf.len) return null;
+    @memcpy(brew_path_buf[0..idx], span[0..idx]);
+    @memcpy(brew_path_buf[idx .. idx + root.len], root);
+    brew_path_buf[idx + root.len] = '/';
+    @memcpy(brew_path_buf[idx + root.len + 1 .. total], span[prefix_len..]);
+    brew_path_buf[total] = 0;
+    return @ptrCast(&brew_path_buf);
+}
+
 fn shim_open(path: [*:0]const u8, darwin_oflag: c_int, ...) callconv(.c) c_int {
     record("_open");
+    const lx_path = rewriteBrewPath(path);
     const linux_flags = translateDarwinOpenFlags(darwin_oflag);
     if ((@as(u32, @bitCast(darwin_oflag)) & 0x0200) != 0) {
         var ap = @cVaStart();
         defer @cVaEnd(&ap);
         const mode = @cVaArg(&ap, c_uint);
-        return open(path, linux_flags, mode);
+        return open(lx_path, linux_flags, mode);
     }
-    return open(path, linux_flags, @as(c_uint, 0));
+    return open(lx_path, linux_flags, @as(c_uint, 0));
 }
 
 pub fn translateDarwinLocaleCategory(darwin_cat: c_int) c_int {
@@ -4943,7 +5027,7 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_strncasecmp", .linux_equiv = "libc:strncasecmp", .status = .NATIVE_MAPPING, .address = @intFromPtr(&strncasecmp) },
         .{ .darwin_symbol = "_stpncpy", .linux_equiv = "libc:stpncpy", .status = .NATIVE_MAPPING, .address = @intFromPtr(&stpncpy) },
         .{ .darwin_symbol = "_vasprintf", .linux_equiv = "libc:vasprintf", .status = .NATIVE_MAPPING, .address = @intFromPtr(&vasprintf) },
-        .{ .darwin_symbol = "_execve", .linux_equiv = "libc:execve", .status = .NATIVE_MAPPING, .address = @intFromPtr(&execve) },
+        .{ .darwin_symbol = "_execve", .linux_equiv = "libc:execve(brew paths)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_execve) },
         .{ .darwin_symbol = "_fchdir", .linux_equiv = "libc:fchdir", .status = .NATIVE_MAPPING, .address = @intFromPtr(&fchdir) },
         .{ .darwin_symbol = "_mkdtemp", .linux_equiv = "libc:mkdtemp", .status = .NATIVE_MAPPING, .address = @intFromPtr(&mkdtemp) },
         .{ .darwin_symbol = "_getrlimit", .linux_equiv = "libc:getrlimit(rlimit 2x64)", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getrlimit) },
@@ -5277,7 +5361,7 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_dup2", .linux_equiv = "libc:dup2", .status = .NATIVE_MAPPING, .address = @intFromPtr(&dup2) },
         .{ .darwin_symbol = "_waitpid", .linux_equiv = "libc:waitpid", .status = .NATIVE_MAPPING, .address = @intFromPtr(&waitpid) },
         .{ .darwin_symbol = "_execl", .linux_equiv = "libc:execl", .status = .NATIVE_MAPPING, .address = @intFromPtr(&execl) },
-        .{ .darwin_symbol = "_execv", .linux_equiv = "libc:execv", .status = .NATIVE_MAPPING, .address = @intFromPtr(&execv) },
+        .{ .darwin_symbol = "_execv", .linux_equiv = "libc:execv(brew paths)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_execv) },
         .{ .darwin_symbol = "_execvp", .linux_equiv = "libc:execvp", .status = .NATIVE_MAPPING, .address = @intFromPtr(&execvp) },
         .{ .darwin_symbol = "_openat", .linux_equiv = "libc:openat(mapped)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_openat) },
         .{ .darwin_symbol = "_fstatat$INODE64", .linux_equiv = "linux:fstatat->DarwinStat64", .status = .REIMPLEMENTED, .address = @intFromPtr(&fs_shim.shim_fstatat) },

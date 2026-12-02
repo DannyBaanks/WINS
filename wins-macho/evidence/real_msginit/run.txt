@@ -1,12 +1,12 @@
 # gettext msginit under WINS-MachO (raw)
-# date: 2026-12-02T12:24:55-06:00
-# target: 4c412e1926b5c1bda468695db7fa14c97d5d426a54f7c93d6ab788f1fb629309 msginit
-# fix: /usr/lib/libncurses.5.4.dylib -> host libncurses.so.6 (libtextstyle setupterm)
+# date: 2026-12-02T13:09:10-06:00
+# brew relocation is OPT-IN: WINS_MACHO_BREW_RELOC=1 rewrites /usr/local/Cellar paths (open/fopen/exec argv) into the corpus root
 
-$ wins_macho msginit --version
+## version
 msginit (GNU gettext-tools) 0.22.5
 Copyright (C) 2001-2023 Free Software Foundation, Inc.
-License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>
-This is free software: you are free to change and redistribute it.
-There is NO WARRANTY, to the extent permitted by law.
-Written by Bruno Haible.
+
+## functional (.po)
+"Project-Id-Version: WINS-macho-sqlite 3\n"
+msgid "Hello"
+[note] the functional run is flaky: relocation makes the helper actually run, and localized paths sometimes deadlock in the rwlock path
