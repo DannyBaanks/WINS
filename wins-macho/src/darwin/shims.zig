@@ -13,6 +13,7 @@ const termios_shim = @import("termios.zig");
 const cf = @import("corefoundation.zig");
 const rwlock_shim = @import("rwlock.zig");
 const sectrust = @import("sectrust.zig");
+const mounts_shim = @import("mounts.zig");
 const sock = @import("socket.zig");
 const kq = @import("kqueue.zig");
 const unwind_shim = @import("unwind.zig");
@@ -5531,6 +5532,8 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_getpgid", .linux_equiv = "libc:getpgid", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getpgid) },
         .{ .darwin_symbol = "_getppid", .linux_equiv = "libc:getppid", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getppid) },
         .{ .darwin_symbol = "_getgrnam", .linux_equiv = "libc:getgrnam", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getgrnam) },
+        .{ .darwin_symbol = "_getmntinfo", .linux_equiv = "reimplemented:proc mounts+statvfs", .status = .REIMPLEMENTED, .address = @intFromPtr(&mounts_shim.getmntinfo) },
+        .{ .darwin_symbol = "_getmntinfo$INODE64", .linux_equiv = "reimplemented:proc mounts+statvfs", .status = .REIMPLEMENTED, .address = @intFromPtr(&mounts_shim.getmntinfo) },
         .{ .darwin_symbol = "_strmode", .linux_equiv = "reimplemented:BSD strmode", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_strmode) },
         .{ .darwin_symbol = "_strtold", .linux_equiv = "libc:strtold", .status = .NATIVE_MAPPING, .address = @intFromPtr(&strtold) },
         .{ .darwin_symbol = "_strtof", .linux_equiv = "libc:strtof", .status = .NATIVE_MAPPING, .address = @intFromPtr(&strtof) },

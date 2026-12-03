@@ -526,6 +526,16 @@ if [ -x "$CORE/gls" ]; then
     if [ "$got" = "$want" ]; then ok "coreutils sha256sum == host"; else bad "sha256sum: $got != $want"; fi
     out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" --env WINS_TEST=abc "$CORE/genv" 2>/dev/null | grep -c '^WINS_TEST=abc$')"
     if [ "$out" = "1" ]; then ok "coreutils env sees --env via _NSGetEnviron"; else bad "genv --env: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$CORE/gdf" -h / 2>/dev/null | head -1)"
+    case "$out" in
+        "Filesystem"*) ok "coreutils df (getmntinfo): $(echo "$out" | head -1)" ;;
+        *)              bad "gdf: $out" ;;
+    esac
+    if "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$CORE/gstat" -f / 2>/dev/null | grep -q "Block size"; then
+        ok "coreutils statfs (gstat -f)"
+    else
+        bad "gstat -f: no Block size line"
+    fi
     out="$(printf 'b\na\nc\n' | "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$CORE/gsort" | tr '\n' ',')"
     case "$out" in
         "a,b,c,") ok "coreutils sort" ;;

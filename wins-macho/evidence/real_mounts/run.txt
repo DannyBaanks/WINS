@@ -1,0 +1,27 @@
+# getmntinfo / statfs for coreutils df, du, stat (raw)
+# date: 2026-12-02T21:18:08-06:00
+
+## C guest: getmntinfo(&buf, MNT_NOWAIT)
+getmntinfo n=67 buf=0x77d179bb8010
+
+## gdf -h /
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/nvme0n1p2  468G  412G   32G  93% /
+
+## gdu -sh
+12K	/tmp/opencode/lsd
+
+## gstat -f /
+  File: "/"
+    ID: ff464dbbc4f1d673 Namelen: ?       Type: ext4
+Block size: 4096       Fundamental block size: 4096
+Blocks: Total: 122512118  Free: 14559011   Available: 8317360
+
+## design
+# /proc/self/mounts + statvfs(2) -> Darwin struct statfs (64-bit inode, 2168B)
+# flags: ST_RDONLY/NOSUID/NODEV/NOEXEC -> MNT_*; f_bsize/f_iosize, blocks/bfree/bavail, files/ffree
+# Zig shim must be callconv(.c): without it the optional out-pointer arrived as
+# garbage (0x595a5f4d4143484f) and the write faulted; with it gdf/gdu/gstat work
+
+## corpus
+=== WINS-MACHO CORPUS AUDIT (213 Mach-O binaries: 172 exec, 206 ready) ===
