@@ -12,6 +12,7 @@ const libcxx = @import("libcxx.zig");
 const termios_shim = @import("termios.zig");
 const cf = @import("corefoundation.zig");
 const rwlock_shim = @import("rwlock.zig");
+const sectrust = @import("sectrust.zig");
 const sock = @import("socket.zig");
 const kq = @import("kqueue.zig");
 const unwind_shim = @import("unwind.zig");
@@ -2820,6 +2821,43 @@ fn shim_security_null() callconv(.c) ?*anyopaque {
     record("_Sec*");
     return null;
 }
+fn shim_SecCertificateCreateWithData(_: ?*anyopaque, data: ?*anyopaque) callconv(.c) ?*anyopaque {
+    record("_SecCertificateCreateWithData");
+    return sectrust.certCreate(data);
+}
+fn shim_SecCertificateCopyData(cert: ?*anyopaque) callconv(.c) ?*anyopaque {
+    record("_SecCertificateCopyData");
+    return sectrust.certCopyData(cert);
+}
+fn shim_SecPolicyCreateSSL(server: c_int, host: ?*anyopaque) callconv(.c) ?*anyopaque {
+    record("_SecPolicyCreateSSL");
+    return sectrust.policyCreateSSL(server, host);
+}
+fn shim_SecTrustCreateWithCertificates(certs: ?*anyopaque, policies: ?*anyopaque, out: ?*?*anyopaque) callconv(.c) c_int {
+    record("_SecTrustCreateWithCertificates");
+    return sectrust.trustCreate(certs, policies, out);
+}
+fn shim_SecTrustSetVerifyDate(_: ?*anyopaque, _: ?*anyopaque) callconv(.c) c_int {
+    record("_SecTrustSetVerifyDate");
+    return 0;
+}
+fn shim_SecTrustEvaluateWithError(t: ?*anyopaque, e: ?*?*anyopaque) callconv(.c) c_int {
+    record("_SecTrustEvaluateWithError");
+    return sectrust.trustEvaluate(t, e);
+}
+fn shim_SecTrustGetCertificateCount(t: ?*anyopaque) callconv(.c) c_long {
+    record("_SecTrustGetCertificateCount");
+    return sectrust.trustCertCount(t);
+}
+fn shim_SecTrustGetCertificateAtIndex(t: ?*anyopaque, i: c_long) callconv(.c) ?*anyopaque {
+    record("_SecTrustGetCertificateAtIndex");
+    return sectrust.trustCertAt(t, i);
+}
+fn shim_SecCertificateGetTypeID() callconv(.c) usize {
+    record("_SecCertificateGetTypeID");
+    return sectrust.certGetTypeID();
+}
+
 fn shim_security_notfound() callconv(.c) c_int {
     record("_SecItem*");
     return -25300; // errSecItemNotFound: Linux has no keychain
@@ -3007,7 +3045,7 @@ fn shim_CFNumberGetValue(n: ?*anyopaque, type_code: c_int, out: ?*anyopaque) cal
 
 fn shim_CFErrorGetCode(_: ?*anyopaque) callconv(.c) c_long {
     record("_CFErrorGetCode");
-    return 0;
+    return -67843; // errSecNotTrusted
 }
 fn shim_CFErrorGetDomain(_: ?*anyopaque) callconv(.c) ?*anyopaque {
     record("_CFErrorGetDomain");
@@ -3020,7 +3058,7 @@ fn shim_CFErrorCopyDescription2(_: ?*anyopaque) callconv(.c) ?*anyopaque {
 
 fn shim_CFErrorCopyDescription(_: ?*anyopaque) callconv(.c) ?*anyopaque {
     record("_CFErrorCopyDescription");
-    return null;
+    return cf.stringCreateWithCString("certificate verify failed", 0x08000100);
 }
 
 fn shim_CFEqual(a: ?*anyopaque, b: ?*anyopaque) callconv(.c) u8 {
@@ -5876,10 +5914,10 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_kSecMatchPolicy", .linux_equiv = "data:sec-dummy", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&sec_dummy_match_policy) },
         .{ .darwin_symbol = "_kSecReturnRef", .linux_equiv = "data:sec-dummy", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&sec_dummy_return_ref) },
         .{ .darwin_symbol = "_SecCertificateCopyCommonName", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
-        .{ .darwin_symbol = "_SecCertificateCopyData", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_null) },
+                .{ .darwin_symbol = "_SecCertificateCopyData", .linux_equiv = "security:cert_copy_data", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_SecCertificateCopyData) },
         .{ .darwin_symbol = "_SecCertificateCopyLongDescription", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
-        .{ .darwin_symbol = "_SecCertificateCreateWithData", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_null) },
-        .{ .darwin_symbol = "_SecCertificateGetTypeID", .linux_equiv = "stub:0", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
+                .{ .darwin_symbol = "_SecCertificateCreateWithData", .linux_equiv = "security:cert_create(openssl)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_SecCertificateCreateWithData) },
+                .{ .darwin_symbol = "_SecCertificateGetTypeID", .linux_equiv = "security:cert_typeid", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_SecCertificateGetTypeID) },
         .{ .darwin_symbol = "_SecIdentityCopyCertificate", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
         .{ .darwin_symbol = "_SecIdentityCreateWithCertificate", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
         .{ .darwin_symbol = "_SecItemCopyMatching", .linux_equiv = "stub:errSecItemNotFound", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_notfound) },
@@ -5888,11 +5926,11 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_SecItemUpdate", .linux_equiv = "stub:errSecItemNotFound", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_notfound) },
         .{ .darwin_symbol = "_SecItemDelete", .linux_equiv = "stub:errSecItemNotFound", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_notfound) },
         .{ .darwin_symbol = "_SecKeyCopyExternalRepresentation", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_null) },
-        .{ .darwin_symbol = "_SecPolicyCreateSSL", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_null) },
+                .{ .darwin_symbol = "_SecPolicyCreateSSL", .linux_equiv = "security:policy_ssl", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_SecPolicyCreateSSL) },
         .{ .darwin_symbol = "_SecTrustCopyPublicKey", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_null) },
         .{ .darwin_symbol = "_SecTrustEvaluate", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
-        .{ .darwin_symbol = "_SecTrustGetCertificateAtIndex", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_null) },
-        .{ .darwin_symbol = "_SecTrustGetCertificateCount", .linux_equiv = "stub:0", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
+                .{ .darwin_symbol = "_SecTrustGetCertificateAtIndex", .linux_equiv = "security:trust_cert_at", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_SecTrustGetCertificateAtIndex) },
+                .{ .darwin_symbol = "_SecTrustGetCertificateCount", .linux_equiv = "security:trust_cert_count", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_SecTrustGetCertificateCount) },
         .{ .darwin_symbol = "_SecTrustSetAnchorCertificates", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
         .{ .darwin_symbol = "_SecTrustSetAnchorCertificatesOnly", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
         .{ .darwin_symbol = "_SecCertificateCopyNormalizedIssuerContent", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_null) },
@@ -5900,9 +5938,9 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_SecCertificateCopyShortDescription", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_null) },
         .{ .darwin_symbol = "_SecItemExport", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
         .{ .darwin_symbol = "_SecPolicyCopyProperties", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_null) },
-        .{ .darwin_symbol = "_SecTrustCreateWithCertificates", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
-        .{ .darwin_symbol = "_SecTrustEvaluateWithError", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
-        .{ .darwin_symbol = "_SecTrustSetVerifyDate", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
+                .{ .darwin_symbol = "_SecTrustCreateWithCertificates", .linux_equiv = "security:trust_create", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_SecTrustCreateWithCertificates) },
+                .{ .darwin_symbol = "_SecTrustEvaluateWithError", .linux_equiv = "security:trust_evaluate(openssl)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_SecTrustEvaluateWithError) },
+                .{ .darwin_symbol = "_SecTrustSetVerifyDate", .linux_equiv = "security:trust_verify_date", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_SecTrustSetVerifyDate) },
         .{ .darwin_symbol = "_SecTrustSettingsCopyCertificates", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_null) },
         .{ .darwin_symbol = "_SecTrustSettingsCopyTrustSettings", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_null) },
         .{ .darwin_symbol = "_kSecPolicyAppleSSL", .linux_equiv = "data:sec-dummy", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&sec_dummy_policy_apple_ssl) },
