@@ -4,3 +4,11 @@ fixtures/*
 !fixtures/*.c
 !fixtures/*.m
 !fixtures/*.swift
+# Prebuilt probes the gate executes. Binaries, but the gate needs the exact
+# bytes: rebuilding them needs an Apple SDK. Tracked with `git add -f`.
+!fixtures/target_f_objc
+!fixtures/target_g_swift
+!fixtures/target_h_foundation
+!fixtures/target_i_swift_runtime
+!fixtures/target_j_swift_stdlib
+!fixtures/target_k_dispatch
