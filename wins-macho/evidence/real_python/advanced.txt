@@ -1,0 +1,45 @@
+# CPython 3.12.12 — advanced surface (raw)
+# date: 2026-12-02T23:29:35-06:00
+
+## uuid1/uuid4
+1 4 86b89a39-eeda-11f1-8665-5b77e327eb82
+
+## selectors.DefaultSelector
+KqueueSelector
+
+## asyncio
+async ok
+
+## multiprocessing fork
+[1, 4, 9]
+
+## multiprocessing spawn (script)
+[1, 4, 9]
+
+## ProcessPoolExecutor
+[4, 9, 16]
+
+## mmap
+b'abc'
+
+## shared memory
+psm_ 65
+
+## urllib http/https (host CA bundle)
+200
+200
+
+## net gate
+PASS  gh api repos/cli/cli (network, REST)
+PASS  gh api graphql viewer=DannyBaanks
+PASS  python urllib http 200
+PASS  python urllib https 200 (guest OpenSSL, host CA)
+GATE PASSED
+
+## design notes
+# sem_open: Darwin oflag bits (O_CREAT 0x0200) -> Linux (0x40); SEM_FAILED (-1) vs NULL.
+# shm_open: Darwin accepts a bare name; glibc needs the leading '/'.
+# kqueue: CPython's kqueue finalizer closes the fd; the shim validates the cached
+#   descriptor with fcntl(F_GETFD) and re-creates it (selectors/asyncio).
+# _scproxy: SCDynamicStoreCopyProxies returns NULL -> CPython returns None (no proxy).
+# uuid1: 60-bit 100ns timestamp since 1582 + random node.

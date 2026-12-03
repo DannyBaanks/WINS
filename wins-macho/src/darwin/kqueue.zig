@@ -141,15 +141,35 @@ var user_eventfd: i32 = -1;
 var user_ident: usize = 0;
 const MARKER: u64 = 0xFFFF_FFFF_FFFF_FFFE;
 
+extern "c" fn __errno_location() *c_int;
+extern "c" fn fcntl(fd: c_int, cmd: c_int, ...) c_int;
+
+pub fn noteClosed(fd: c_int) void {
+    if (fd == kq_fd) kq_fd = -1;
+    if (fd == user_eventfd) user_eventfd = -1;
+}
+
 pub fn kqueueCreate() c_int {
-    if (kq_fd >= 0) return kq_fd;
+    if (kq_fd >= 0) {
+        // The guest may close the descriptor it was handed (CPython's kqueue
+        // object finalizer does). Never hand back a closed fd.
+        if (fcntl(kq_fd, 1) >= 0) return kq_fd; // F_GETFD
+        kq_fd = -1;
+        user_eventfd = -1;
+    }
     const rc = linux.epoll_create1(0);
     const s: isize = @bitCast(rc);
-    if (s < 0) return -1;
+    if (s < 0) {
+        __errno_location().* = @intCast(-s);
+        return -1;
+    }
     kq_fd = @intCast(s);
     const efd = linux.eventfd(0, 0);
     const es: isize = @bitCast(efd);
-    if (es < 0) return -1;
+    if (es < 0) {
+        __errno_location().* = @intCast(-es);
+        return -1;
+    }
     user_eventfd = @intCast(es);
     var ev = linux.epoll_event{ .events = EPOLLIN, .data = .{ .u64 = MARKER } };
     _ = linux.epoll_ctl(@intCast(kq_fd), EPOLL_CTL_ADD, user_eventfd, &ev);

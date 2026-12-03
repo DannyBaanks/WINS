@@ -554,6 +554,17 @@ if [ "${WINS_MACHO_NET_TESTS:-0}" = "1" ] && [ -x "$CORPUS/gh/2.53.0/bin/gh" ]; 
     esac
     out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$GHB" api graphql -f query='{viewer{login}}' --jq .data.viewer.login)"
     if [ -n "$out" ]; then ok "gh api graphql viewer=$out"; else bad "gh api graphql: empty"; fi
+    PYNET="$CORPUS/python@3.12/3.12.12/Frameworks/Python.framework/Versions/3.12/bin/python3.12"
+    if [ -x "$PYNET" ]; then
+        out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PYNET" -c 'import urllib.request; print(urllib.request.urlopen("http://example.com", timeout=20).status)' 2>/dev/null | tail -1)"
+        if [ "$out" = "200" ]; then ok "python urllib http 200"; else bad "python urllib http: $out"; fi
+        if [ -f /etc/ssl/certs/ca-certificates.crt ]; then
+            out="$("$LOADER" --env SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PYNET" -c 'import urllib.request; print(urllib.request.urlopen("https://example.com", timeout=20).status)' 2>/dev/null | tail -1)"
+            if [ "$out" = "200" ]; then ok "python urllib https 200 (guest OpenSSL, host CA)"; else bad "python urllib https: $out"; fi
+        else
+            echo "SKIP  python urllib https (no host CA bundle)"
+        fi
+    fi
 fi
 
 # 25. --env K=V: guest envp and getenv see the override.
@@ -597,6 +608,18 @@ if [ -x "$PY" ]; then
     if [ "$out" = "hi" ]; then ok "python subprocess (fork+exec)"; else bad "python subprocess: $out"; fi
     out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PY" -c 'import socket; print(socket.gethostname())' 2>/dev/null | tail -1)"
     if [ -n "$out" ]; then ok "python socket gethostname=$out"; else bad "python socket: empty"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PY" -c 'import uuid; print(uuid.uuid1().version, uuid.uuid4().version)' 2>/dev/null | tail -1)"
+    if [ "$out" = "1 4" ]; then ok "python uuid1/uuid4 ($out)"; else bad "python uuid: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PY" -c 'import selectors; print(type(selectors.DefaultSelector()).__name__)' 2>/dev/null | tail -1)"
+    if [ "$out" = "KqueueSelector" ]; then ok "python selectors kqueue (stale-fd recovery)"; else bad "python selectors: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PY" -c 'import asyncio; print(asyncio.run(asyncio.sleep(0.01, result="async ok")))' 2>/dev/null | tail -1)"
+    if [ "$out" = "async ok" ]; then ok "python asyncio event loop"; else bad "python asyncio: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PY" -c 'import multiprocessing as mp
+mp.set_start_method("fork")
+def sq(x): return x*x
+if __name__ == "__main__":
+    with mp.Pool(2) as p: print(p.map(sq, [1,2,3]))' 2>/dev/null | tail -1)"
+    if [ "$out" = "[1, 4, 9]" ]; then ok "python multiprocessing Pool (fork+sem+shm)"; else bad "python multiprocessing: $out"; fi
 else
     echo "SKIP  python (not in corpus)"
 fi

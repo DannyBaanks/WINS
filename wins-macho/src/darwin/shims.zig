@@ -1040,7 +1040,9 @@ fn shim_read(fd: c_int, buf: ?*anyopaque, count: usize) callconv(.c) isize {
 
 fn shim_close(fd: c_int) callconv(.c) c_int {
     record("_close");
-    return close(fd);
+    const rc = close(fd);
+    kq.noteClosed(fd);
+    return rc;
 }
 
 fn shim_malloc(size: usize) callconv(.c) ?*anyopaque {
@@ -2175,8 +2177,39 @@ fn shim_uuid_generate(out: *[16]u8) callconv(.c) void {
     out[8] = (out[8] & 0x3F) | 0x80; // variant RFC 4122
 }
 
-// Forking the loader is refused: the guest process is the loader itself and a
-// copy would duplicate its mapped images and signal state.
+fn shim_uuid_generate_time(out: *[16]u8) callconv(.c) void {
+    record("_uuid_generate_time");
+    // RFC 4122 v1: 60-bit count of 100 ns intervals since 1582-10-15.
+    var ts_now: std.c.timespec = undefined;
+    const cg = clock_gettime(0, &ts_now); // CLOCK_REALTIME
+    const ns: i128 = if (cg == 0) @as(i128, ts_now.sec) * 1_000_000_000 + @as(i128, ts_now.nsec) else 0;
+    var t: i128 = @divTrunc(ns, 100) + 122192928000000000;
+    if (t < 0) t = 0;
+    const ts: u64 = @truncate(@as(u128, @intCast(t)));
+    var rnd: [16]u8 = undefined;
+    const rc = std.os.linux.getrandom(&rnd, rnd.len, 0);
+    if (@as(isize, @bitCast(rc)) < 0) @memset(&rnd, 0);
+    const time_low: u32 = @truncate(ts);
+    const time_mid: u16 = @truncate(ts >> 32);
+    const time_hi: u16 = @intCast(0x1000 | ((ts >> 48) & 0x0fff));
+    out[0] = @truncate(time_low >> 24);
+    out[1] = @truncate(time_low >> 16);
+    out[2] = @truncate(time_low >> 8);
+    out[3] = @truncate(time_low);
+    out[4] = @truncate(time_mid >> 8);
+    out[5] = @truncate(time_mid);
+    out[6] = @truncate(time_hi >> 8);
+    out[7] = @truncate(time_hi);
+    const cs: u16 = (@as(u16, rnd[0]) << 8 | @as(u16, rnd[1])) & 0x3fff;
+    out[8] = @intCast(0x80 | (cs >> 8));
+    out[9] = @truncate(cs);
+    out[10] = rnd[2] | 0x01; // random node, multicast bit set
+    out[11] = rnd[3];
+    out[12] = rnd[4];
+    out[13] = rnd[5];
+    out[14] = rnd[6];
+    out[15] = rnd[7];
+}
 
 fn shim_strlcpy(dst: [*]u8, src: [*:0]const u8, size: usize) callconv(.c) usize {
     record("_strlcpy");
@@ -5721,6 +5754,24 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_NSLookupAndBindSymbol", .linux_equiv = "stub:null", .status = .THIN_SHIM, .address = @intFromPtr(&shim_NSLookupAndBindSymbol) },
         .{ .darwin_symbol = "_NSModuleForSymbol", .linux_equiv = "stub:null", .status = .THIN_SHIM, .address = @intFromPtr(&shim_NSModuleForSymbol) },
         .{ .darwin_symbol = "_NSLibraryNameForModule", .linux_equiv = "stub:null", .status = .THIN_SHIM, .address = @intFromPtr(&shim_NSLibraryNameForModule) },
+        .{ .darwin_symbol = "_SCDynamicStoreCopyProxies", .linux_equiv = "stub:no-proxy-store", .status = .THIN_SHIM, .address = @intFromPtr(&shim_SCDynamicStoreCopyProxies) },
+        .{ .darwin_symbol = "_kSCPropNetProxiesExceptionsList", .linux_equiv = "data:no-proxy-store", .status = .THIN_SHIM, .address = @intFromPtr(&ksc_proxy_key_slot) },
+        .{ .darwin_symbol = "_kSCPropNetProxiesExcludeSimpleHostnames", .linux_equiv = "data:no-proxy-store", .status = .THIN_SHIM, .address = @intFromPtr(&ksc_proxy_key_slot) },
+        .{ .darwin_symbol = "_kSCPropNetProxiesFTPEnable", .linux_equiv = "data:no-proxy-store", .status = .THIN_SHIM, .address = @intFromPtr(&ksc_proxy_key_slot) },
+        .{ .darwin_symbol = "_kSCPropNetProxiesFTPPort", .linux_equiv = "data:no-proxy-store", .status = .THIN_SHIM, .address = @intFromPtr(&ksc_proxy_key_slot) },
+        .{ .darwin_symbol = "_kSCPropNetProxiesFTPProxy", .linux_equiv = "data:no-proxy-store", .status = .THIN_SHIM, .address = @intFromPtr(&ksc_proxy_key_slot) },
+        .{ .darwin_symbol = "_kSCPropNetProxiesGopherEnable", .linux_equiv = "data:no-proxy-store", .status = .THIN_SHIM, .address = @intFromPtr(&ksc_proxy_key_slot) },
+        .{ .darwin_symbol = "_kSCPropNetProxiesGopherPort", .linux_equiv = "data:no-proxy-store", .status = .THIN_SHIM, .address = @intFromPtr(&ksc_proxy_key_slot) },
+        .{ .darwin_symbol = "_kSCPropNetProxiesGopherProxy", .linux_equiv = "data:no-proxy-store", .status = .THIN_SHIM, .address = @intFromPtr(&ksc_proxy_key_slot) },
+        .{ .darwin_symbol = "_kSCPropNetProxiesHTTPEnable", .linux_equiv = "data:no-proxy-store", .status = .THIN_SHIM, .address = @intFromPtr(&ksc_proxy_key_slot) },
+        .{ .darwin_symbol = "_kSCPropNetProxiesHTTPPort", .linux_equiv = "data:no-proxy-store", .status = .THIN_SHIM, .address = @intFromPtr(&ksc_proxy_key_slot) },
+        .{ .darwin_symbol = "_kSCPropNetProxiesHTTPProxy", .linux_equiv = "data:no-proxy-store", .status = .THIN_SHIM, .address = @intFromPtr(&ksc_proxy_key_slot) },
+        .{ .darwin_symbol = "_kSCPropNetProxiesHTTPSEnable", .linux_equiv = "data:no-proxy-store", .status = .THIN_SHIM, .address = @intFromPtr(&ksc_proxy_key_slot) },
+        .{ .darwin_symbol = "_kSCPropNetProxiesHTTPSPort", .linux_equiv = "data:no-proxy-store", .status = .THIN_SHIM, .address = @intFromPtr(&ksc_proxy_key_slot) },
+        .{ .darwin_symbol = "_kSCPropNetProxiesHTTPSProxy", .linux_equiv = "data:no-proxy-store", .status = .THIN_SHIM, .address = @intFromPtr(&ksc_proxy_key_slot) },
+        .{ .darwin_symbol = "_kSCPropNetProxiesSOCKSEnable", .linux_equiv = "data:no-proxy-store", .status = .THIN_SHIM, .address = @intFromPtr(&ksc_proxy_key_slot) },
+        .{ .darwin_symbol = "_kSCPropNetProxiesSOCKSPort", .linux_equiv = "data:no-proxy-store", .status = .THIN_SHIM, .address = @intFromPtr(&ksc_proxy_key_slot) },
+        .{ .darwin_symbol = "_kSCPropNetProxiesSOCKSProxy", .linux_equiv = "data:no-proxy-store", .status = .THIN_SHIM, .address = @intFromPtr(&ksc_proxy_key_slot) },
         .{ .darwin_symbol = "_copysign", .linux_equiv = "libc:copysign", .status = .NATIVE_MAPPING, .address = @intFromPtr(&copysign) },
         .{ .darwin_symbol = "___udivti3", .linux_equiv = "reimplemented:u128 udiv", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_udivti3) },
         .{ .darwin_symbol = "___umodti3", .linux_equiv = "reimplemented:u128 umod", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_umodti3) },
@@ -5738,6 +5789,15 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_htonl", .linux_equiv = "libc:htonl", .status = .NATIVE_MAPPING, .address = @intFromPtr(&htonl) },
         .{ .darwin_symbol = "_if_nameindex", .linux_equiv = "libc:if_nameindex", .status = .NATIVE_MAPPING, .address = @intFromPtr(&if_nameindex) },
         .{ .darwin_symbol = "_sethostname", .linux_equiv = "libc:sethostname", .status = .NATIVE_MAPPING, .address = @intFromPtr(&sethostname) },
+        .{ .darwin_symbol = "_sem_open", .linux_equiv = "libc:sem_open(SEM_FAILED=-1)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_sem_open) },
+        .{ .darwin_symbol = "_msync", .linux_equiv = "libc:msync", .status = .NATIVE_MAPPING, .address = @intFromPtr(&msync) },
+        .{ .darwin_symbol = "_shm_open", .linux_equiv = "libc:shm_open(+slash)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_shm_open) },
+        .{ .darwin_symbol = "_shm_unlink", .linux_equiv = "libc:shm_unlink(+slash)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_shm_unlink) },
+        .{ .darwin_symbol = "_sem_close", .linux_equiv = "libc:sem_close", .status = .NATIVE_MAPPING, .address = @intFromPtr(&sem_close) },
+        .{ .darwin_symbol = "_sem_unlink", .linux_equiv = "libc:sem_unlink", .status = .NATIVE_MAPPING, .address = @intFromPtr(&sem_unlink) },
+        .{ .darwin_symbol = "_sem_wait", .linux_equiv = "libc:sem_wait", .status = .NATIVE_MAPPING, .address = @intFromPtr(&sem_wait) },
+        .{ .darwin_symbol = "_sem_trywait", .linux_equiv = "libc:sem_trywait", .status = .NATIVE_MAPPING, .address = @intFromPtr(&sem_trywait) },
+        .{ .darwin_symbol = "_sem_post", .linux_equiv = "libc:sem_post", .status = .NATIVE_MAPPING, .address = @intFromPtr(&sem_post) },
         .{ .darwin_symbol = "_getnetbyname", .linux_equiv = "libc:getnetbyname", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getnetbyname) },
         .{ .darwin_symbol = "_getnetbyaddr", .linux_equiv = "libc:getnetbyaddr", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getnetbyaddr) },
         .{ .darwin_symbol = "_endservent", .linux_equiv = "libc:endservent", .status = .NATIVE_MAPPING, .address = @intFromPtr(&endservent) },
@@ -6341,6 +6401,7 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_strlcpy", .linux_equiv = "reimplemented:bsd", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_strlcpy) },
         .{ .darwin_symbol = "_strlcat", .linux_equiv = "reimplemented:bsd", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_strlcat) },
         .{ .darwin_symbol = "_uuid_generate", .linux_equiv = "reimplemented:uuid4", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_uuid_generate) },
+        .{ .darwin_symbol = "_uuid_generate_time", .linux_equiv = "reimplemented:uuid1", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_uuid_generate_time) },
         .{ .darwin_symbol = "_vfork", .linux_equiv = "deny:ENOSYS", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_vfork_denied) },
         .{ .darwin_symbol = "_uuid_unparse", .linux_equiv = "reimplemented:uuid", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_uuid_unparse) },
         .{ .darwin_symbol = "_uuid_unparse_lower", .linux_equiv = "reimplemented:uuid", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_uuid_unparse) },
@@ -7097,6 +7158,42 @@ fn shim_clock_settime(_: c_int, _: ?*const anyopaque) callconv(.c) c_int {
     __errno_location().* = 1; // EPERM: a guest must not change host time
     return -1;
 }
+fn posixShmName(name: [*:0]const u8, buf: *[256]u8) ?[*:0]const u8 {
+    const n = std.mem.span(name);
+    if (n.len > 0 and n[0] == '/') return name;
+    // Darwin's shm_open accepts a bare name; POSIX (and glibc) want a leading '/'.
+    if (n.len + 1 >= buf.len) {
+        __errno_location().* = 36; // ENAMETOOLONG
+        return null;
+    }
+    buf[0] = '/';
+    @memcpy(buf[1 .. 1 + n.len], n);
+    buf[1 + n.len] = 0;
+    return @ptrCast(buf);
+}
+
+fn shim_shm_open(name: [*:0]const u8, darwin_oflag: c_int, mode: c_uint) callconv(.c) c_int {
+    record("_shm_open");
+    var buf: [256]u8 = undefined;
+    const lx_name = posixShmName(name, &buf) orelse return -1;
+    return shm_open(lx_name, translateDarwinOpenFlags(darwin_oflag), mode);
+}
+
+fn shim_shm_unlink(name: [*:0]const u8) callconv(.c) c_int {
+    record("_shm_unlink");
+    var buf: [256]u8 = undefined;
+    const lx_name = posixShmName(name, &buf) orelse return -1;
+    return shm_unlink(lx_name);
+}
+
+fn shim_sem_open(name: [*:0]const u8, oflag: c_int, mode: c_uint, value: c_uint) callconv(.c) ?*anyopaque {
+    record("_sem_open");
+    const p = sem_open(name, translateDarwinOpenFlags(oflag), mode, value);
+    // glibc spells SEM_FAILED as NULL; Darwin spells it as (sem_t *)-1.
+    if (p == null) return @ptrFromInt(std.math.maxInt(usize));
+    return p;
+}
+
 fn shim_vfork_denied() callconv(.c) c_int {
     record("_vfork");
     __errno_location().* = 38; // ENOSYS: vfork semantics (shared address space) are not emulated
@@ -7201,6 +7298,15 @@ extern "c" fn ilogb(x: f64) c_int;
 extern "c" fn scalbn(x: f64, n: c_int) f64;
 extern "c" fn inet_aton(cp: [*:0]const u8, inp: *anyopaque) c_int;
 extern "c" fn hstrerror(errnum: c_int) [*:0]const u8;
+extern "c" fn msync(addr: ?*anyopaque, len: usize, flags: c_int) c_int;
+extern "c" fn shm_open(name: [*:0]const u8, oflag: c_int, mode: c_uint) c_int;
+extern "c" fn shm_unlink(name: [*:0]const u8) c_int;
+extern "c" fn sem_open(name: [*:0]const u8, oflag: c_int, mode: c_uint, value: c_uint) ?*anyopaque;
+extern "c" fn sem_close(sem: ?*anyopaque) c_int;
+extern "c" fn sem_unlink(name: [*:0]const u8) c_int;
+extern "c" fn sem_wait(sem: ?*anyopaque) c_int;
+extern "c" fn sem_trywait(sem: ?*anyopaque) c_int;
+extern "c" fn sem_post(sem: ?*anyopaque) c_int;
 extern "c" fn sethostname(name: [*:0]const u8, len: usize) c_int;
 extern "c" fn getnetbyname(name: [*:0]const u8) ?*anyopaque;
 extern "c" fn getnetbyaddr(net: u32, ntype: c_int) ?*anyopaque;
@@ -7280,6 +7386,8 @@ fn shim_lchflags(_: [*:0]const u8, _: u32) callconv(.c) c_int {
     __errno_location().* = 95;
     return -1;
 }
+
+var ksc_proxy_key_slot: ?*anyopaque = null;
 
 fn shim_NSLookupAndBindSymbol(name: [*:0]const u8) callconv(.c) ?*anyopaque {
     record("_NSLookupAndBindSymbol");
