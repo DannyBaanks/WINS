@@ -1404,6 +1404,73 @@ fn shim_stack_chk_fail() callconv(.c) noreturn {
 }
 
 // Darwin CLOCK_REALTIME = 0, CLOCK_MONOTONIC = 6 (Linux = 1)
+const DivT = extern struct { quot: c_int, rem: c_int };
+const LDivT = extern struct { quot: c_long, rem: c_long };
+
+extern "c" fn tmpfile() ?*anyopaque;
+extern "c" fn tmpnam(s: ?[*]u8) ?[*:0]u8;
+extern "c" fn abs(i: c_int) c_int;
+extern "c" fn labs(i: c_long) c_long;
+extern "c" fn llabs(i: i64) i64;
+extern "c" fn strtoull(nptr: [*:0]const u8, endptr: ?*?[*:0]u8, base: c_int) c_ulonglong;
+extern "c" fn lrand48() c_long;
+extern "c" fn div(a: c_int, b: c_int) DivT;
+extern "c" fn ldiv(a: c_long, b: c_long) LDivT;
+
+fn shim_tmpfile() callconv(.c) ?*anyopaque {
+    record("_tmpfile");
+    const f = tmpfile();
+    if (f == null) errno.note(-1);
+    return wrapLinuxFile(f);
+}
+fn shim_tmpnam(s: ?[*]u8) callconv(.c) ?[*:0]u8 {
+    record("_tmpnam");
+    const r = tmpnam(s);
+    if (r == null) errno.note(-1);
+    return r;
+}
+fn shim_abs(i: c_int) callconv(.c) c_int {
+    record("_abs");
+    return abs(i);
+}
+fn shim_labs(i: c_long) callconv(.c) c_long {
+    record("_labs");
+    return labs(i);
+}
+fn shim_llabs(i: i64) callconv(.c) i64 {
+    record("_llabs");
+    return llabs(i);
+}
+fn shim_strtoull(nptr: [*:0]const u8, endptr: ?*?[*:0]u8, base: c_int) callconv(.c) c_ulonglong {
+    record("_strtoull");
+    // ULLONG_MAX is also a valid result, so errno is the only failure signal.
+    __errno_location().* = 0;
+    const r = strtoull(nptr, endptr, base);
+    if (__errno_location().* != 0) {
+        errno.note(-1);
+        __errno_location().* = 0;
+    }
+    return r;
+}
+fn shim_lrand48() callconv(.c) c_long {
+    record("_lrand48");
+    return lrand48();
+}
+fn shim_div(a: c_int, b: c_int) callconv(.c) DivT {
+    record("_div");
+    return div(a, b);
+}
+fn shim_ldiv(a: c_long, b: c_long) callconv(.c) LDivT {
+    record("_ldiv");
+    return ldiv(a, b);
+}
+
+extern "c" fn difftime(t1: i64, t0: i64) f64;
+
+fn shim_difftime(t1: i64, t0: i64) callconv(.c) f64 {
+    record("_difftime");
+    return difftime(t1, t0);
+}
 fn shim_clock_gettime(darwin_clk_id: c_int, tp: *std.c.timespec) callconv(.c) c_int {
     record("_clock_gettime");
     const linux_clk: c_int = switch (darwin_clk_id) {
@@ -2611,17 +2678,17 @@ fn shim_pthread_cond_timedwait_relative(cond: *anyopaque, mutex: *anyopaque, rel
     record("_pthread_cond_timedwait_relative_np");
     var now: std.c.timespec = undefined;
     _ = clock_gettime(0, &now); // CLOCK_REALTIME
-    var abs = now;
+    var deadline = now;
     if (rel) |r| {
         const rt: *const std.c.timespec = @ptrCast(@alignCast(r));
-        abs.sec += rt.sec;
-        abs.nsec += rt.nsec;
-        if (abs.nsec >= 1_000_000_000) {
-            abs.sec += 1;
-            abs.nsec -= 1_000_000_000;
+        deadline.sec += rt.sec;
+        deadline.nsec += rt.nsec;
+        if (deadline.nsec >= 1_000_000_000) {
+            deadline.sec += 1;
+            deadline.nsec -= 1_000_000_000;
         }
     }
-    return pthread_cond_timedwait(cond, mutex, &abs);
+    return pthread_cond_timedwait(cond, mutex, &deadline);
 }
 
 fn shim_res_fail() callconv(.c) c_int {
@@ -5173,9 +5240,11 @@ const native_lib_mappings = [_]NativeLibMapping{
     .{ .macho_base = "libpsl.5.dylib", .linux_so = "libpsl.so.5" },
     .{ .macho_base = "Kerberos", .linux_so = "libgssapi_krb5.so.2" },
     .{ .macho_base = "libgssapi_krb5.2.dylib", .linux_so = "libgssapi_krb5.so.2" },
+    // Lua links libedit for its REPL; host libedit exports the readline API.
+    .{ .macho_base = "libedit.3.dylib", .linux_so = "libedit.so.2" },
 };
 
-var native_lib_handles: [native_lib_mappings.len]?*anyopaque = .{ null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null };
+var native_lib_handles: [native_lib_mappings.len]?*anyopaque = [_]?*anyopaque{null} ** native_lib_mappings.len;
 
 pub fn nativeLinuxLibraryForDylib(dylib_path: []const u8) ?[*:0]const u8 {
     const base = std.fs.path.basename(dylib_path);
@@ -6750,6 +6819,16 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_putc", .linux_equiv = "libc:fputc(DarwinFile)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_fputc) },
         .{ .darwin_symbol = "_mbstowcs", .linux_equiv = "libc:mbstowcs", .status = .NATIVE_MAPPING, .address = @intFromPtr(&mbstowcs) },
         .{ .darwin_symbol = "_time", .linux_equiv = "libc:time", .status = .NATIVE_MAPPING, .address = @intFromPtr(&time) },
+        .{ .darwin_symbol = "_difftime", .linux_equiv = "libc:difftime", .status = .THIN_SHIM, .address = @intFromPtr(&shim_difftime) },
+        .{ .darwin_symbol = "_tmpfile", .linux_equiv = "libc:tmpfile", .status = .THIN_SHIM, .address = @intFromPtr(&shim_tmpfile) },
+        .{ .darwin_symbol = "_tmpnam", .linux_equiv = "libc:tmpnam", .status = .THIN_SHIM, .address = @intFromPtr(&shim_tmpnam) },
+        .{ .darwin_symbol = "_abs", .linux_equiv = "libc:abs", .status = .THIN_SHIM, .address = @intFromPtr(&shim_abs) },
+        .{ .darwin_symbol = "_labs", .linux_equiv = "libc:labs", .status = .THIN_SHIM, .address = @intFromPtr(&shim_labs) },
+        .{ .darwin_symbol = "_llabs", .linux_equiv = "libc:llabs", .status = .THIN_SHIM, .address = @intFromPtr(&shim_llabs) },
+        .{ .darwin_symbol = "_strtoull", .linux_equiv = "libc:strtoull", .status = .THIN_SHIM, .address = @intFromPtr(&shim_strtoull) },
+        .{ .darwin_symbol = "_lrand48", .linux_equiv = "libc:lrand48", .status = .THIN_SHIM, .address = @intFromPtr(&shim_lrand48) },
+        .{ .darwin_symbol = "_div", .linux_equiv = "libc:div", .status = .THIN_SHIM, .address = @intFromPtr(&shim_div) },
+        .{ .darwin_symbol = "_ldiv", .linux_equiv = "libc:ldiv", .status = .THIN_SHIM, .address = @intFromPtr(&shim_ldiv) },
         .{ .darwin_symbol = "_localtime", .linux_equiv = "libc:localtime", .status = .NATIVE_MAPPING, .address = @intFromPtr(&localtime) },
         .{ .darwin_symbol = "_strftime", .linux_equiv = "libc:strftime", .status = .NATIVE_MAPPING, .address = @intFromPtr(&strftime) },
         .{ .darwin_symbol = "_setlocale", .linux_equiv = "libc:setlocale(mapped_LC)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_setlocale) },

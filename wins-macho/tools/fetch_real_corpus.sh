@@ -49,6 +49,7 @@ BOTTLES=(
     "coreutils|9.11.sonoma|8b7880f72dbbcebbeb2205dcd89c1b080c37348f4b88c0bae97ba27d7cd8ff9f|coreutils-9.11.sonoma.tar.gz"
     "python/3.12|3.12.12.sonoma|e0c7ced51385e5775e1026da4a75d79496e6a7837b9f443ecd4849744dc871d3|python-3.12.12.sonoma.tar.gz"
     "mpdecimal|4.0.1.sonoma|bc8fdd21107bda1c93c82f90f4adad05b85d6b7d175df10d0d566a23a7fd5ab5|mpdecimal-4.0.1.sonoma.tar.gz"
+    "lua|5.4.7.sonoma|e683482576a98b94e06c2049e874da06b2fe6a27fd6ad1076d280af7c8f9ad8d|lua-5.4.7.sonoma.tar.gz"
 )
 
 fetch_layer() { # formula digest-hex outfile
@@ -115,6 +116,8 @@ check "$PREFIX/coreutils/9.11/bin/gcat"       8ac53bc707a2002be802e5bdb2e9966604
 check "$PREFIX/coreutils/9.11/bin/gsha256sum" 92ccbe44588d9a74411a8a9af33ec6a75beeb70549491db370084ac2de5487cd
 check "$PREFIX/python@3.12/3.12.12/Frameworks/Python.framework/Versions/3.12/bin/python3.12" c98763a0a326c3f2bfaac430dcc15037bc893b7eb763c335e5f8ef121f21183e
 check "$PREFIX/mpdecimal/4.0.1/lib/libmpdec.4.dylib" 8116b688dc447e8fe851d9b1a2a8f82d9d5974a17cc2d648e92bea1bc6ee5de3
+check "$PREFIX/lua/5.4.7/bin/lua"              4bd147d4c557de3159716c1f78e54b5b11217d45844cd18576366db86e2f31d9
+check "$PREFIX/lua/5.4.7/lib/liblua.5.4.7.dylib" ea18486c2f8ace923950c6e52cdc1d6fc47e3b22053f6f6c097fea07f80e2d69
 
 echo
 echo "corpus ready under $PREFIX"

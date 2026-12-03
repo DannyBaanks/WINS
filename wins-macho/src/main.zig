@@ -16,6 +16,35 @@ fn panicFn(msg: []const u8, first_trace_addr: ?usize) noreturn {
 
 const wins_macho = @import("wins_macho");
 
+const version = "0.1.0";
+
+fn printStdout(text: []const u8) void {
+    _ = write(1, text.ptr, text.len);
+}
+
+fn printUsage() void {
+    printStdout(
+        \\wins_macho — run x86_64 Mach-O (darwin) binaries on Linux
+        \\
+        \\usage: wins_macho [options] <macho_path> [args...]
+        \\
+        \\options:
+        \\  --lib-dir <dir>    extra dylib search directory (repeatable)
+        \\  --env K=V          guest environment variable (repeatable)
+        \\  --run-id <id>      evidence directory name (default: latest)
+        \\  --inspect-only     parse and report, do not execute
+        \\  --stats            print shim/syscall statistics
+        \\  --no-evidence      do not write evidence/
+        \\  --quiet, -q        suppress the exit banner
+        \\  --help, -h         this help
+        \\  --version, -V      version
+        \\
+        \\The target's own arguments follow its path; use -- to pass a path that
+        \\starts with a dash.
+        \\
+    );
+}
+
 pub fn main(init: std.process.Init) !void {
     const allocator = init.gpa;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
@@ -52,6 +81,18 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, arg, "--env") and i + 1 < args.len) {
             i += 1;
             try envs.append(allocator, args[i]);
+        } else if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
+            printUsage();
+            std.process.exit(0);
+        } else if (std.mem.eql(u8, arg, "--version") or std.mem.eql(u8, arg, "-V")) {
+            printStdout("wins_macho " ++ version ++ " (Mach-O x86_64 loader for Linux)\n");
+            std.process.exit(0);
+        } else if (std.mem.eql(u8, arg, "--")) {
+            if (i + 1 < args.len) {
+                target_path = args[i + 1];
+                target_args_start = i + 2;
+            }
+            break;
         } else {
             target_path = arg;
             target_args_start = i + 1;
@@ -60,7 +101,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     const tp = target_path orelse {
-        std.debug.print("Usage: wins_macho [--run-id <id>] [--lib-dir <dir>] [--env K=V] [--inspect-only] [--quiet] [--no-evidence] [--stats] <macho_path> [args...]\n", .{});
+        std.debug.print("wins_macho: no target. Try --help.\n", .{});
         std.process.exit(2);
     };
 
