@@ -487,7 +487,17 @@ SEOF
     fi
 fi
 
-# 24. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
+# 24. gh (Go + cgo): runs with async preemption disabled.
+GH="$CORPUS/gh/2.53.0/bin/gh"
+if [ -x "$GH" ]; then
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" --env GODEBUG=asyncpreemptoff=1 "$GH" --version)"
+    case "$out" in
+        *"gh version 2.53.0"*) ok "gh --version: $(echo "$out" | head -1)" ;;
+        *)                     bad "gh --version: $out" ;;
+    esac
+fi
+
+# 25. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
 if [ -n "$ORACLE" ]; then
     line="$(./zig-out/bin/wins_macho_diff --loader ./zig-out/bin/wins_macho --macho "$SQLITE3" \
         --oracle "$ORACLE" --mode sql --iterations 100 --seed 20261201 :memory: 2>&1 | tail -1)"

@@ -19,6 +19,7 @@ pub const RunOptions = struct {
     quiet: bool = false,
     write_evidence: bool = true,
     lib_dirs: []const []const u8 = &.{},
+    envs: []const []const u8 = &.{},
     stats: bool = false,
 };
 
@@ -234,23 +235,65 @@ pub fn runTarget(allocator: std.mem.Allocator, io: std.Io, opts: RunOptions) !c_
     const env_struct = struct {
         extern "c" var environ: [*c]const [*c]const u8;
     };
-    const c_envp: [*c]const [*c]const u8 = env_struct.environ;
+    const host_env: [*c]const [*c]const u8 = env_struct.environ;
     var env_count: usize = 0;
-    while (c_envp[env_count] != null) : (env_count += 1) {}
+    while (host_env[env_count] != null) : (env_count += 1) {}
 
-    const block_len = total_argc + 1 + env_count + 1 + 2; // argv..NULL env..NULL apple,NULL
+    // --env K=V overrides: keep host entries unless their name is overridden,
+    // then append the overrides (NUL-terminated copies).
+    var owned_envs = try allocator.alloc([:0]u8, opts.envs.len);
+    defer {
+        for (owned_envs) |e| allocator.free(e);
+        allocator.free(owned_envs);
+    }
+    for (opts.envs, 0..) |e, i| owned_envs[i] = try allocator.dupeZ(u8, e);
+    var kept_env: usize = 0;
+    var e: usize = 0;
+    while (e < env_count) : (e += 1) {
+        const kv = std.mem.span(host_env[e]);
+        const eq = std.mem.indexOfScalar(u8, kv, '=') orelse kv.len;
+        var overridden = false;
+        for (opts.envs) |o| {
+            const oe = std.mem.indexOfScalar(u8, o, '=') orelse o.len;
+            if (eq == oe and std.mem.eql(u8, kv[0..eq], o[0..oe])) {
+                overridden = true;
+                break;
+            }
+        }
+        if (!overridden) kept_env += 1;
+    }
+
+    const block_len = total_argc + 1 + kept_env + opts.envs.len + 1 + 2;
     const block = try allocator.alloc([*c]const u8, block_len);
     defer allocator.free(block);
     block[0] = c_prog.ptr;
     for (owned_c_args, 0..) |a, i| block[1 + i] = a.ptr;
     block[total_argc] = null;
     var k: usize = total_argc + 1;
-    var e: usize = 0;
+    e = 0;
     while (e < env_count) : (e += 1) {
-        block[k] = c_envp[e];
+        const kv = std.mem.span(host_env[e]);
+        const eq = std.mem.indexOfScalar(u8, kv, '=') orelse kv.len;
+        var overridden = false;
+        for (opts.envs) |o| {
+            const oe = std.mem.indexOfScalar(u8, o, '=') orelse o.len;
+            if (eq == oe and std.mem.eql(u8, kv[0..eq], o[0..oe])) {
+                overridden = true;
+                break;
+            }
+        }
+        if (!overridden) {
+            block[k] = host_env[e];
+            k += 1;
+        }
+    }
+    for (owned_envs) |oe| {
+        block[k] = oe.ptr;
         k += 1;
     }
     block[k] = null;
+    const env_block: [*c]const [*c]const u8 = @ptrCast(block.ptr + total_argc + 1);
+    shims.setGuestEnv(env_block);
     k += 1;
     const apple_index = k;
     block[k] = c_prog.ptr;
@@ -267,7 +310,7 @@ pub fn runTarget(allocator: std.mem.Allocator, io: std.Io, opts: RunOptions) !c_
         .entry_address = entry_addr,
         .argc = @intCast(total_argc),
         .argv = c_argv,
-        .envp = c_envp,
+        .envp = env_block,
         .apple = apple_arr,
     };
 

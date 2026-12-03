@@ -1046,8 +1046,25 @@ fn shim_free(ptr: ?*anyopaque) callconv(.c) void {
     free(ptr);
 }
 
+pub var guest_env: ?[*:null]const ?[*:0]const u8 = null;
+
+pub fn setGuestEnv(envp: [*c]const [*c]const u8) void {
+    guest_env = @ptrCast(envp);
+}
+
 fn shim_getenv(name: [*:0]const u8) callconv(.c) ?[*:0]u8 {
     record("_getenv");
+    // The guest's own environment (argv/envp block) wins over the loader's.
+    if (guest_env) |env| {
+        const want = std.mem.span(name);
+        var i: usize = 0;
+        while (env[i]) |kv| : (i += 1) {
+            const sp = std.mem.span(kv);
+            if (sp.len > want.len and sp[want.len] == '=' and std.mem.eql(u8, sp[0..want.len], want)) {
+                return @constCast(kv + want.len + 1);
+            }
+        }
+    }
     return getenv(name);
 }
 
@@ -1237,6 +1254,12 @@ fn guestThreadTrampoline(raw: ?*anyopaque) callconv(.c) ?*anyopaque {
     const ctx: *GuestThreadCtx = @ptrCast(@alignCast(raw.?));
     // Each pthread needs its own Darwin %gs TLS base; Linux leaves GS at 0.
     _ = std.os.linux.syscall2(.arch_prctl, 0x1001, @intFromPtr(&ctx.tls));
+    if (std.c.getenv("WINS_MACHO_THREAD_LOG") != null) {
+        var old: std.os.linux.sigset_t = undefined;
+        _ = std.os.linux.sigprocmask(0, null, &old);
+        const w0: u64 = @bitCast(old);
+        std.debug.print("[thread] entry sigmask=0x{x} gs=0x{x}\n", .{ w0, @intFromPtr(&ctx.tls) });
+    }
     const f: *const fn (?*anyopaque) callconv(.c) ?*anyopaque = @ptrCast(ctx.func);
     const result = f(ctx.arg);
     std.heap.c_allocator.destroy(ctx);
