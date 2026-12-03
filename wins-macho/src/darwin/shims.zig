@@ -3024,6 +3024,10 @@ fn shim_SecTrustGetCertificateAtIndex(t: ?*anyopaque, i: c_long) callconv(.c) ?*
     record("_SecTrustGetCertificateAtIndex");
     return sectrust.trustCertAt(t, i);
 }
+fn shim_SecTrustCopyCertificateChain(t: ?*anyopaque) callconv(.c) ?*anyopaque {
+    record("_SecTrustCopyCertificateChain");
+    return sectrust.trustCopyCertificateChain(t);
+}
 fn shim_SecCertificateGetTypeID() callconv(.c) usize {
     record("_SecCertificateGetTypeID");
     return sectrust.certGetTypeID();
@@ -6296,6 +6300,7 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_SecTrustEvaluate", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
                 .{ .darwin_symbol = "_SecTrustGetCertificateAtIndex", .linux_equiv = "security:trust_cert_at", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_SecTrustGetCertificateAtIndex) },
                 .{ .darwin_symbol = "_SecTrustGetCertificateCount", .linux_equiv = "security:trust_cert_count", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_SecTrustGetCertificateCount) },
+                .{ .darwin_symbol = "_SecTrustCopyCertificateChain", .linux_equiv = "security:trust_cert_chain", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_SecTrustCopyCertificateChain) },
         .{ .darwin_symbol = "_SecTrustSetAnchorCertificates", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
         .{ .darwin_symbol = "_SecTrustSetAnchorCertificatesOnly", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
         .{ .darwin_symbol = "_SecCertificateCopyNormalizedIssuerContent", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_null) },

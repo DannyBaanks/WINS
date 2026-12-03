@@ -316,11 +316,19 @@ func main() {
 	fmt.Printf("go file=%s http=%s\n", string(b), body)
 }
 GEOF
-    if ( cd "$GD" && timeout 120 env GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -o gprog main.go ) 2>/dev/null; then
-        out="$(timeout 30 "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$GD/gprog" 2>/dev/null)"
-        [ "$out" = "go file=hola http=pong" ] && ok "go: goroutines+file+net/http=$out" || bad "go runtime: $out"
+    build_out="$( cd "$GD" && timeout 120 env GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -o gprog main.go 2>&1 )"
+    if [ $? -eq 0 ]; then
+        set +e
+        out="$(timeout 30 "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$GD/gprog" 2>&1)"
+        go_rc=$?
+        set -e
+        if [ "$go_rc" -eq 0 ] && [ "$out" = "go file=hola http=pong" ]; then
+            ok "go: goroutines+file+net/http=$out"
+        else
+            bad "go runtime rc=$go_rc: $(echo "$out" | head -3 | tr '\n' ' ')"
+        fi
     else
-        echo "SKIP  go (build failed)"
+        echo "SKIP  go (build failed): $(echo "$build_out" | tail -2 | tr '\n' ' ')"
     fi
 else
     echo "SKIP  go (toolchain not installed)"

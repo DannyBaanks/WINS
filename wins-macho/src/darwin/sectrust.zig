@@ -303,6 +303,24 @@ pub fn trustCertAt(trust: ?*anyopaque, idx: c_long) ?*anyopaque {
     return obj;
 }
 
+pub fn trustCopyCertificateChain(trust: ?*anyopaque) ?*anyopaque {
+    const st = stateOf(trust) orelse return null;
+    const n = if (st.chain.items.len > 0) st.chain.items.len else st.certs.items.len;
+    if (n == 0) return null;
+    const objs = std.heap.c_allocator.alloc(?*anyopaque, n) catch return null;
+    defer std.heap.c_allocator.free(objs);
+    var count: usize = 0;
+    var i: usize = 0;
+    while (i < n) : (i += 1) {
+        if (trustCertAt(trust, @intCast(i))) |c| {
+            objs[count] = c;
+            count += 1;
+        }
+    }
+    if (count == 0) return null;
+    return cf.arrayCreate(objs.ptr, count);
+}
+
 pub fn certGetTypeID() usize {
     return 4; // CFData type id; certs are CFData-backed
 }
