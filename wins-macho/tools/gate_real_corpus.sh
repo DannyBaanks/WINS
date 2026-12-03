@@ -507,6 +507,19 @@ if [ -x "$GH" ]; then
     esac
 fi
 
+# 25. Optional network check: real GitHub API through gh.
+#     Disabled by default so the gate stays hermetic; set WINS_MACHO_NET_TESTS=1.
+if [ "${WINS_MACHO_NET_TESTS:-0}" = "1" ] && [ -x "$CORPUS/gh/2.53.0/bin/gh" ]; then
+    GHB="$CORPUS/gh/2.53.0/bin/gh"
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$GHB" api repos/cli/cli --jq .full_name)"
+    case "$out" in
+        "cli/cli") ok "gh api repos/cli/cli (network, REST)" ;;
+        *)         bad "gh api repos/cli/cli: $out" ;;
+    esac
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$GHB" api graphql -f query='{viewer{login}}' --jq .data.viewer.login)"
+    if [ -n "$out" ]; then ok "gh api graphql viewer=$out"; else bad "gh api graphql: empty"; fi
+fi
+
 # 25. --env K=V: guest envp and getenv see the override.
 ENVSUBST="$CORPUS/gettext/0.22.5/bin/envsubst"
 if [ -x "$ENVSUBST" ]; then
