@@ -19,6 +19,7 @@ trap 'rm -rf "$TMP"' EXIT
 [ -x zig-out/bin/wins_macho ] || { echo "build first: zig build" >&2; exit 2; }
 [ -x "$CORPUS/sqlite/3.46.0/bin/sqlite3" ] || "$ROOT/tools/fetch_real_corpus.sh" "$CORPUS"
 [ -x "$CORPUS/tree/2.3.2/bin/tree" ] || "$ROOT/tools/fetch_real_corpus.sh" "$CORPUS"
+[ -x "$CORPUS/lua/5.4.7/bin/lua" ] || "$ROOT/tools/fetch_real_corpus.sh" "$CORPUS"
 
 SQLITE3="$CORPUS/sqlite/3.46.0/bin/sqlite3"
 TREE="$CORPUS/tree/2.3.2/bin/tree"
@@ -655,22 +656,26 @@ fi
 #     shim, the glibc->libedit mapping and libc's stdio/date surface.
 LUA="$CORPUS/lua/5.4.7/bin/lua"
 if [ -x "$LUA" ]; then
-    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$LUA" -v 2>/dev/null | head -1)"
-    case "$out" in
-        "Lua 5.4.7"*) ok "lua -v: $out" ;;
-        *)            bad "lua -v: $out" ;;
-    esac
-    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$LUA" -e 'print(1+1)' 2>/dev/null | tail -1)"
-    if [ "$out" = "2" ]; then ok "lua -e print(1+1)"; else bad "lua arith: $out"; fi
-    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$LUA" -e 'print(pcall(function() error("boom") end))' 2>/dev/null | tail -1)"
-    case "$out" in
-        false*) ok "lua pcall/error (longjmp): $out" ;;
-        *)      bad "lua pcall: $out" ;;
-    esac
-    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$LUA" -e 'local co=coroutine.create(function() coroutine.yield(7) end) print(coroutine.resume(co))' 2>/dev/null | tail -1)"
-    if [ "$out" = "$(printf 'true\t7')" ]; then ok "lua coroutine resume/yield"; else bad "lua coroutine: $out"; fi
-    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$LUA" -e 'local f=io.tmpfile(); f:write("hi"); f:seek("set"); print(f:read("a")); f:close()' 2>/dev/null | tail -1)"
-    if [ "$out" = "hi" ]; then ok "lua io.tmpfile write/seek/read"; else bad "lua io.tmpfile: $out"; fi
+    run_lua() { # name expected_stdout lua_args...
+        local name="$1" want_out="$2" out rc err
+        shift 2
+        set +e
+        out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$LUA" "$@" 2>"$TMP/lua.err")"
+        rc=$?
+        set -e
+        err="$(head -3 "$TMP/lua.err" | tr '\n' ' ')"
+        if [ "$rc" -eq 0 ] && [ "$out" = "$want_out" ]; then
+            ok "lua $name"
+        else
+            bad "lua $name: rc=$rc out=$out err=$err (want rc=0 out=$want_out)"
+        fi
+    }
+    # The version banner includes a copyright suffix; assert its full first line.
+    run_lua "-v" "Lua 5.4.7  Copyright (C) 1994-2024 Lua.org, PUC-Rio" -v
+    run_lua "arithmetic" "2" -e 'print(1+1)'
+    run_lua "pcall/error (longjmp)" "$(printf 'false\t(command line):1: boom')" -e 'print(pcall(function() error("boom") end))'
+    run_lua "coroutine resume/yield" "$(printf 'true\t7')" -e 'local co=coroutine.create(function() coroutine.yield(7) end) print(coroutine.resume(co))'
+    run_lua "io.tmpfile write/seek/read" "hi" -e 'local f=io.tmpfile(); f:write("hi"); f:seek("set"); print(f:read("a")); f:close()'
 else
     bad "lua missing from corpus"
 fi
@@ -683,14 +688,15 @@ set +e
 out="$(./zig-out/bin/wins_macho --help 2>/dev/null)"; rc=$?
 set -e
 case "$out" in
-    *"usage: wins_macho"*) ok "--help (rc=$rc)" ;;
+    *"usage: wins_macho"*) if [ "$rc" -eq 0 ]; then ok "--help (rc=$rc)"; else bad "--help: rc=$rc"; fi ;;
     *)                     bad "--help: $out" ;;
 esac
 set +e
 out="$(./zig-out/bin/wins_macho --version 2>/dev/null)"
+rc=$?
 set -e
 case "$out" in
-    "wins_macho "*) ok "--version: $out" ;;
+    "wins_macho "*) if [ "$rc" -eq 0 ]; then ok "--version: $out"; else bad "--version: rc=$rc"; fi ;;
     *)              bad "--version: $out" ;;
 esac
 
