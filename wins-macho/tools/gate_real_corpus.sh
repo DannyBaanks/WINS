@@ -695,15 +695,16 @@ case "$out" in
 esac
 
 run_fixture() { # name want_rc want_stdout
-    local name="$1" want_rc="$2" want_out="$3" out rc
+    local name="$1" want_rc="$2" want_out="$3" out rc err
     set +e
-    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$ROOT/fixtures/$name" 2>/dev/null)"
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$ROOT/fixtures/$name" 2>"$TMP/fx.err")"
     rc=$?
     set -e
+    err="$(head -3 "$TMP/fx.err" 2>/dev/null | tr '\n' ' ')"
     if [ "$rc" -eq "$want_rc" ] && [ "$out" = "$want_out" ]; then
         ok "fixture $name: rc=$rc out=${out:-<empty>}"
     else
-        bad "fixture $name: rc=$rc out=$out (want rc=$want_rc out=${want_out:-<empty>})"
+        bad "fixture $name: rc=$rc out=$out err=$err (want rc=$want_rc out=${want_out:-<empty>})"
     fi
 }
 run_fixture target_f_objc 45 "objc class=15 instance_scaled=45"
