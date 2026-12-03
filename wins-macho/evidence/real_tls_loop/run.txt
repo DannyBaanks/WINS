@@ -24,3 +24,7 @@ n=120 maxrss_kb=37976   (growth flattens: no per-handshake loader leak)
 ## sanity
 status=200 len=577
 Avoid administrative distraction.
+
+## after balancing the certificate refcount (Go ReleaseCFArray releases each element)
+n=30  maxrss_kb=34304
+n=120 maxrss_kb=37264   (+3.0MB / 90 handshakes = ~33KB, below native Go's ~41KB Sys growth)

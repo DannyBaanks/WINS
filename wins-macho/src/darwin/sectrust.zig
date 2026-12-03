@@ -157,11 +157,10 @@ pub fn certCreate(data: ?*anyopaque) ?*anyopaque {
     var out: ?*anyopaque = null;
     const x = f.d2i_X509(&out, &p, @intCast(der.len)) orelse return null;
     f.X509_free(x);
-    // CFData copies the bytes; keep one extra reference for the caller (Go
-    // never CFReleases a certificate it created, only the array that holds it).
-    const obj = cf.dataCreate(der.ptr, der.len) orelse return null;
-    _ = cf.retain(obj);
-    return obj;
+    // Go's ReleaseCFArray releases every element and then the array, and our
+    // array release drops one reference per element: returning a single owned
+    // reference balances (create + array-retain - element-release - array-release).
+    return cf.dataCreate(der.ptr, der.len);
 }
 
 pub fn certCopyData(cert: ?*anyopaque) ?*anyopaque {
