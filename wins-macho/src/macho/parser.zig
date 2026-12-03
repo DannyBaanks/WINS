@@ -8,6 +8,7 @@ pub const ParseError = error{
     Unsupported32Bit,
     FatBinaryUnsupported,
     IncompatibleArchitecture,
+    Arm64InspectOnly,
     InvalidCmdSize,
     CommandCountMismatch,
     IntegerOverflow,
@@ -40,6 +41,7 @@ pub const ParsedMachO = struct {
     dylibs: []ParsedDylib,
     rpaths: [][]const u8,
     main_entry: ?types.EntryPointCommand,
+    unixthread_entry: ?u64,
     dyld_info: ?types.DyldInfoCommand,
     exports_trie: ?types.LinkeditDataCommand,
     chained_fixups: ?types.LinkeditDataCommand,
@@ -77,7 +79,7 @@ fn readCStringInRange(slice: []const u8, offset: u32) ParseError![]const u8 {
     return tail[0..nul];
 }
 
-pub fn extractThinSlice(data: []const u8) ParseError![]const u8 {
+pub fn extractThinSlice(data: []const u8, allow_any_arch: bool) ParseError![]const u8 {
     if (data.len < 4) return error.TruncatedFile;
     const magic_le = std.mem.readInt(u32, data[0..4], .little);
     const magic_be = std.mem.readInt(u32, data[0..4], .big);
@@ -90,17 +92,19 @@ pub fn extractThinSlice(data: []const u8) ParseError![]const u8 {
         if (archs_end > data.len) return error.OutOfBounds;
 
         var i: usize = 0;
+        var first_any: ?[]const u8 = null;
         while (i < nfat) : (i += 1) {
             const off = @sizeOf(types.FatHeader) + i * @sizeOf(types.FatArch);
             const cputype = std.mem.readInt(i32, data[off..][0..4], .big);
             const slice_off = std.mem.readInt(u32, data[off + 8 ..][0..4], .big);
             const slice_size = std.mem.readInt(u32, data[off + 12 ..][0..4], .big);
-            if (cputype == types.CPU_TYPE_X86_64) {
-                const end = std.math.add(usize, slice_off, slice_size) catch return error.IntegerOverflow;
-                if (end > data.len) return error.OutOfBounds;
-                return data[slice_off..end];
-            }
+            const end = std.math.add(usize, slice_off, slice_size) catch return error.IntegerOverflow;
+            if (end > data.len) return error.OutOfBounds;
+            const slice = data[slice_off..end];
+            if (cputype == types.CPU_TYPE_X86_64) return slice;
+            if (allow_any_arch and first_any == null) first_any = slice;
         }
+        if (first_any) |slice| return slice;
         return error.IncompatibleArchitecture;
     }
     return data;
@@ -115,7 +119,7 @@ pub fn parseInspect(allocator: std.mem.Allocator, data: []const u8) ParseError!P
 }
 
 fn parseWithOptions(allocator: std.mem.Allocator, raw_input: []const u8, allow_any_arch: bool) ParseError!ParsedMachO {
-    const data = try extractThinSlice(raw_input);
+    const data = try extractThinSlice(raw_input, allow_any_arch);
     if (data.len < 4) return error.TruncatedFile;
     const magic_le = std.mem.readInt(u32, data[0..4], .little);
 
@@ -133,6 +137,7 @@ fn parseWithOptions(allocator: std.mem.Allocator, raw_input: []const u8, allow_a
     const header = try readStruct(types.MachHeader64, data, 0);
 
     if (!allow_any_arch and header.cputype != types.CPU_TYPE_X86_64) {
+        if (header.cputype == types.CPU_TYPE_ARM64) return error.Arm64InspectOnly;
         return error.IncompatibleArchitecture;
     }
 
@@ -151,6 +156,7 @@ fn parseWithOptions(allocator: std.mem.Allocator, raw_input: []const u8, allow_a
     errdefer rpaths.deinit(allocator);
 
     var main_entry: ?types.EntryPointCommand = null;
+    var unixthread_entry: ?u64 = null;
     var dyld_info: ?types.DyldInfoCommand = null;
     var exports_trie: ?types.LinkeditDataCommand = null;
     var chained_fixups: ?types.LinkeditDataCommand = null;
@@ -223,6 +229,18 @@ fn parseWithOptions(allocator: std.mem.Allocator, raw_input: []const u8, allow_a
             types.LC_MAIN => {
                 if (lc.cmdsize != @sizeOf(types.EntryPointCommand)) return error.InvalidCmdSize;
                 main_entry = try readStruct(types.EntryPointCommand, data, cursor);
+            },
+            types.LC_UNIXTHREAD => {
+                // Go and older toolchains put the entry point in the thread state
+                // instead of LC_MAIN. x86_THREAD_STATE64 (flavor 4) stores rip at
+                // index 16 after the 16-byte flavor/count header.
+                if (lc.cmdsize >= 16 + 8 * 17) {
+                    const flavor = std.mem.readInt(u32, data[cursor + 8 ..][0..4], .little);
+                    const count = std.mem.readInt(u32, data[cursor + 12 ..][0..4], .little);
+                    if (flavor == 4 and count >= 17) {
+                        unixthread_entry = std.mem.readInt(u64, data[cursor + 16 + 8 * 16 ..][0..8], .little);
+                    }
+                }
             },
             types.LC_LOAD_DYLIB, types.LC_LOAD_WEAK_DYLIB, types.LC_REEXPORT_DYLIB => {
                 if (lc.cmdsize < @sizeOf(types.DylibCommand)) return error.InvalidCmdSize;
@@ -309,6 +327,7 @@ fn parseWithOptions(allocator: std.mem.Allocator, raw_input: []const u8, allow_a
         .dylibs = try dylibs.toOwnedSlice(allocator),
         .rpaths = try rpaths.toOwnedSlice(allocator),
         .main_entry = main_entry,
+        .unixthread_entry = unixthread_entry,
         .dyld_info = dyld_info,
         .exports_trie = exports_trie,
         .chained_fixups = chained_fixups,

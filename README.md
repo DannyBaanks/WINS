@@ -83,8 +83,8 @@ Key subsystems built in Zig inside `winrun64` to reach in-game rendering:
    [`libs/README.md`](./libs/README.md).
 6. **Run `x86_64` macOS Mach-O binaries directly on Linux** (`wins-macho`) — Zig Mach-O loader, minimal `dyld`,
    Objective-C 2.0 runtime, and Darwin ABI / `seccomp-bpf` syscall translation. Real Homebrew `sqlite3` (SQL, WAL,
-   FTS5, pty prompt) and `tree` binaries run natively, with a differential gate against a Linux oracle.
-   See [`wins-macho/`](./wins-macho/).
+   FTS5, pty prompt), `jq`, `gzip`, `zstd` and `tree` binaries run natively, with a differential gate against a Linux
+   oracle. See [`wins-macho/`](./wins-macho/).
 7. **Tell you when it will not work** — with numbers (see 3ds Max below).
 
 ---

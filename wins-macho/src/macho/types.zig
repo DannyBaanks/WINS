@@ -32,6 +32,7 @@ pub const LC_REEXPORT_DYLIB: u32 = 0x1f | LC_REQ_DYLD;
 pub const LC_DYLD_INFO: u32 = 0x22;
 pub const LC_DYLD_INFO_ONLY: u32 = 0x22 | LC_REQ_DYLD;
 pub const LC_MAIN: u32 = 0x28 | LC_REQ_DYLD;
+pub const LC_UNIXTHREAD: u32 = 0x5;
 pub const LC_DYLD_EXPORTS_TRIE: u32 = 0x33 | LC_REQ_DYLD;
 pub const LC_DYLD_CHAINED_FIXUPS: u32 = 0x34 | LC_REQ_DYLD;
 
@@ -277,4 +278,15 @@ comptime {
     std.debug.assert(@sizeOf(LinkeditDataCommand) == 16);
     std.debug.assert(@sizeOf(SymtabCommand) == 24);
     std.debug.assert(@sizeOf(Nlist64) == 16);
+}
+
+pub fn archName(cputype: i32, cpusubtype: u32) []const u8 {
+    if (cputype == CPU_TYPE_X86_64) return "x86_64";
+    if (cputype == CPU_TYPE_ARM64) {
+        if ((cpusubtype & 0xFF) == 2) return "arm64e";
+        return "arm64";
+    }
+    if (cputype == CPU_TYPE_X86) return "i386";
+    if (cputype == CPU_TYPE_ARM) return "arm";
+    return "unknown";
 }

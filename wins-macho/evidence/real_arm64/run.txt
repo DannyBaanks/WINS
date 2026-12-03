@@ -1,0 +1,24 @@
+# arm64 is inspect-only (raw)
+# date: 2026-12-02T15:52:53-06:00
+# repro: printf 'int main(void){return 0;}' > arm.c
+#        zig cc -target aarch64-macos-none -o arm64 arm.c
+#        llvm-lipo-18 -create x64 arm64 -output fat
+
+## thin arm64
+$ wins_macho --inspect-only arm64
+inspect: arch=arm64 cputype=0x100000c segments=5 dylibs=1 entry=0x757dfbb8c5d8
+exit=0
+
+## universal x86_64+arm64 (x86_64 slice preferred)
+$ wins_macho --inspect-only fat
+inspect: arch=x86_64 cputype=0x1000007 segments=5 dylibs=1 entry=0x79e7aaea25d0
+
+## execution is refused
+$ wins_macho arm64
+wins_macho: arm64 target: execution is not supported; use --inspect-only
+exit=1
+
+## what inspect reports
+# arch name from cputype/cpusubtype (arm64, arm64e), segments, dylibs, entry
+# non-x86_64 inspect stops after loadGraph: fixups/binds (which write guest pointers) are skipped
+# the same arch line is recorded in trace.jsonl evidence for every run

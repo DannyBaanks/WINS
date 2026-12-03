@@ -12,7 +12,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
-CORPUS="${1:-/tmp/wins-macho-corpus}"
+CORPUS="$(realpath "${1:-zig-out/real-corpus}" 2>/dev/null || echo "${1:-zig-out/real-corpus}")"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -42,8 +42,10 @@ for script in docs/workload.sql docs/advanced.sql; do
     [ -f "$ROOT/$script" ] || continue
     rm -rf "$TMP/loader" "$TMP/oracle"
     mkdir -p "$TMP/loader" "$TMP/oracle"
+    rm -f /tmp/wins-macho-adv-vac.db
     if [ -n "$ORACLE" ]; then
         ( cd "$TMP/loader" && "$LOADER" --quiet --no-evidence "$SQLITE3" db.sqlite < "$ROOT/$script" > out.txt 2>/dev/null )
+        rm -f /tmp/wins-macho-adv-vac.db
         ( cd "$TMP/oracle" && "$ORACLE" db.sqlite < "$ROOT/$script" > out.txt 2>&1 )
         if cmp -s "$TMP/loader/out.txt" "$TMP/oracle/out.txt"; then
             ok "$(basename "$script"): loader == oracle ($(wc -l < "$TMP/loader/out.txt") lines)"
@@ -58,13 +60,536 @@ for script in docs/workload.sql docs/advanced.sql; do
     fi
 done
 
-# 3. tree: directory listing and --version both exit 0.
+# 3. Kernel boundary: a libc-driven CLI must not hit an unsupported Darwin syscall.
+stats_line="$(cd "$TMP/loader" && "$LOADER" --stats --no-evidence "$SQLITE3" --version 2>&1 | grep 'shim_calls=' | tail -1 || true)"
+case "$stats_line" in
+    *unsupported=0*) ok "stats: $stats_line" ;;
+    *)                bad "stats: $stats_line" ;;
+esac
+
+# 4. jq: real filter through oniguruma.
+JQ="$CORPUS/jq/1.7.1/bin/jq"
+if [ -x "$JQ" ]; then
+    jqver="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$JQ" --version)"
+    [ "$jqver" = "jq-1.7.1" ] && ok "jq --version: $jqver" || bad "jq --version: $jqver"
+    printf '{"a":[1,2,3]}\n' > "$TMP/j.json"
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$JQ" -c '.a|add' "$TMP/j.json")"
+    [ "$out" = "6" ] && ok "jq filter .a|add == 6" || bad "jq filter returned: $out"
+else
+    bad "jq missing from corpus"
+fi
+
+# 5. gzip: loader compresses, native gzip decompresses.
+GZ="$CORPUS/gzip/1.13/bin/gzip"
+if [ -x "$GZ" ] && command -v gzip >/dev/null; then
+    head -c 200000 /dev/urandom | base64 > "$TMP/g.txt"
+    "$LOADER" --quiet --no-evidence "$GZ" -9 -c "$TMP/g.txt" > "$TMP/g.gz" 2>/dev/null
+    if gzip -d -c "$TMP/g.gz" | cmp -s - "$TMP/g.txt"; then
+        ok "gzip: loader compress -> native decompress"
+    else
+        bad "gzip roundtrip"
+    fi
+fi
+
+# 6. less: termios + setjmp path, reads a file without a tty.
+LESS="$CORPUS/less/661/bin/less"
+if [ -x "$LESS" ]; then
+    printf 'alpha\nbeta\n' > "$TMP/l.txt"
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$LESS" "$TMP/l.txt")"
+    [ "$out" = "alpha
+beta" ] && ok "less reads a file" || bad "less output: $out"
+else
+    bad "less missing from corpus"
+fi
+
+# 7. nano: CoreFoundation locale path (libintl) + banner.
+NANO="$CORPUS/nano/8.0/bin/nano"
+if [ -x "$NANO" ]; then
+    banner="$(LC_ALL=C LANG=C "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$NANO" -V < /dev/null)"
+    case "$banner" in
+        *"GNU nano, version 8.0"*|*"GNU nano 8.0"*) ok "nano -V: GNU nano 8.0" ;;
+        *)                                          bad "nano -V: $banner" ;;
+    esac
+else
+    bad "nano missing from corpus"
+fi
+
+# 8. envsubst: libintl + CoreFoundation array/string path.
+ENVSUBST="$CORPUS/gettext/0.22.5/bin/envsubst"
+if [ -x "$ENVSUBST" ]; then
+    out="$(printf 'v=$A\n' | A=hello "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$ENVSUBST")"
+    [ "$out" = "v=hello" ] && ok "envsubst v=\$A -> v=hello" || bad "envsubst output: $out"
+else
+    bad "envsubst missing from corpus"
+fi
+
+# 9. curl: OpenSSL/CF/Security import graph (SecureTransport is stubbed).
+CURL="$CORPUS/curl/8.8.0/bin/curl"
+if [ -x "$CURL" ]; then
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$CURL" --version)"
+    case "$out" in
+        *"curl 8.8.0"*) ok "curl --version: curl 8.8.0" ;;
+        *)              bad "curl --version: $out" ;;
+    esac
+else
+    bad "curl missing from corpus"
+fi
+
+# 10. wget: OpenSSL mapped to the host libssl + full libc import graph.
+WGET="$CORPUS/wget/1.24.5/bin/wget"
+if [ -x "$WGET" ]; then
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$WGET" --version)"
+    case "$out" in
+        *"GNU Wget 1.24.5"*) ok "wget --version: GNU Wget 1.24.5" ;;
+        *)                   bad "wget --version: $out" ;;
+    esac
+else
+    bad "wget missing from corpus"
+fi
+
+# 11. ripgrep: Rust runtime (TLS/dtors, thread naming) up to its banner.
+RG="$CORPUS/ripgrep/14.1.0/bin/rg"
+if [ -x "$RG" ]; then
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$RG" --version)"
+    case "$out" in
+        *"ripgrep 14.1.0"*) ok "rg --version: ripgrep 14.1.0" ;;
+        *)                  bad "rg --version: $out" ;;
+    esac
+    RG_DIR="$TMP/rgdir"
+    mkdir -p "$RG_DIR"
+    printf 'alpha\nbeta\n' > "$RG_DIR/a.txt"
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$RG" -n alpha "$RG_DIR")"
+    case "$out" in
+        *":1:alpha"*) ok "rg -n search: $(echo "$out" | head -1)" ;;
+        *)            bad "rg -n search: $out" ;;
+    esac
+    if "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$RG" zzz "$RG_DIR" >/dev/null 2>&1; then
+        bad "rg no-match should exit 1"
+    else
+        [ $? -eq 1 ] && ok "rg no-match exits 1" || bad "rg no-match exit code"
+    fi
+else
+    bad "rg missing from corpus"
+fi
+
+# 11. wget end-to-end: fetch a file from a local HTTP server (sockets +
+# getaddrinfo + Darwin addrinfo layout).
+if [ -x "$WGET" ] && command -v python3 >/dev/null; then
+    PORT=$((18000 + ($$ % 1000)))
+    mkdir -p "$TMP/www"
+    printf 'wins-macho-http-ok\n' > "$TMP/www/probe.txt"
+    python3 -m http.server "$PORT" --bind 127.0.0.1 --directory "$TMP/www" >/dev/null 2>&1 &
+    SRV=$!
+    for _ in $(seq 1 50); do (exec 3<>/dev/tcp/127.0.0.1/$PORT) 2>/dev/null && break; sleep 0.1; done
+    body="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$WGET" -qO- "http://127.0.0.1:$PORT/probe.txt" 2>/dev/null)"
+    cbody=""
+    if [ -x "$CURL" ]; then
+        cbody="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$CURL" -s --max-time 8 "http://127.0.0.1:$PORT/probe.txt" 2>/dev/null)"
+    fi
+    kill "$SRV" 2>/dev/null || true
+    wait "$SRV" 2>/dev/null || true
+    [ "$body" = "wins-macho-http-ok" ] && ok "wget HTTP GET (local server)" || bad "wget HTTP GET: $body"
+    [ "$cbody" = "wins-macho-http-ok" ] && ok "curl HTTP GET (local server)" || bad "curl HTTP GET: $cbody"
+fi
+
+# 12. tree: directory listing and --version both exit 0.
 ./zig-out/bin/wins_macho --quiet --no-evidence "$TREE" -L 1 "$CORPUS/tree" >/dev/null 2>&1 &&
     ok "tree -L 1" || bad "tree -L 1"
 ./zig-out/bin/wins_macho --quiet --no-evidence "$TREE" --version >/dev/null 2>&1 &&
     ok "tree --version" || bad "tree --version"
 
-# 4. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
+# 13. dlopen: runtime-load a freshly built Mach-O dylib and a real bottle dylib.
+DL="$TMP/dl"
+mkdir -p "$DL"
+printf 'int probe_add(int a,int b){return a+b;}\n' > "$DL/libprobe.c"
+cat > "$DL/host_int.c" <<'CEOF'
+#include <stdio.h>
+#include <dlfcn.h>
+int main(int argc, char **argv) {
+    if (argc < 3) return 1;
+    void *h = dlopen(argv[1], RTLD_NOW);
+    if (!h) { printf("dlopen failed\n"); return 2; }
+    int (*f)(int, int) = (int (*)(int, int))dlsym(h, argv[2]);
+    if (!f) { printf("dlsym failed\n"); return 3; }
+    printf("probe_add=%d\n", f(2, 3));
+    return 0;
+}
+CEOF
+cat > "$DL/host_str.c" <<'CEOF'
+#include <stdio.h>
+#include <dlfcn.h>
+int main(int argc, char **argv) {
+    if (argc < 3) return 1;
+    void *h = dlopen(argv[1], RTLD_NOW);
+    if (!h) { printf("dlopen failed\n"); return 2; }
+    const char *(*f)(void) = (const char *(*)(void))dlsym(h, argv[2]);
+    if (!f) { printf("dlsym failed\n"); return 3; }
+    printf("%s\n", f());
+    return 0;
+}
+CEOF
+if command -v zig >/dev/null; then
+    zig cc -target x86_64-macos-none -dynamiclib -o "$DL/libprobe.dylib" "$DL/libprobe.c" 2>/dev/null
+    zig cc -target x86_64-macos-none -o "$DL/host_int" "$DL/host_int.c" 2>/dev/null
+    zig cc -target x86_64-macos-none -o "$DL/host_str" "$DL/host_str.c" 2>/dev/null
+    if [ -x "$DL/host_int" ] && [ -f "$DL/libprobe.dylib" ]; then
+        out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$DL/host_int" "$DL/libprobe.dylib" probe_add)"
+        [ "$out" = "probe_add=5" ] && ok "dlopen: fresh Mach-O dylib -> dlsym -> call" || bad "dlopen probe: $out"
+        ONIG="$CORPUS/oniguruma/6.9.10/lib/libonig.5.dylib"
+        if [ -f "$ONIG" ] && [ -x "$DL/host_str" ]; then
+            out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$DL/host_str" "$ONIG" onig_version)"
+            [ "$out" = "6.9.10" ] && ok "dlopen: bottle libonig onig_version=6.9.10" || bad "dlopen libonig: $out"
+        fi
+    else
+        bad "dlopen: could not build Mach-O probes"
+    fi
+else
+    echo "SKIP  dlopen (no zig cc)"
+fi
+
+# 14. Multi-process WAL: two loader processes writing BEGIN IMMEDIATE.
+SQL3="$CORPUS/sqlite/3.46.0/bin/sqlite3"
+if [ -x "$SQL3" ]; then
+    CDB="$TMP/conc.db"
+    printf 'PRAGMA journal_mode=WAL;\nCREATE TABLE t(id INTEGER PRIMARY KEY, who TEXT, v INTEGER);\n' \
+        | "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$SQL3" "$CDB" >/dev/null
+    for w in A B; do
+        ( for i in $(seq 1 20); do
+              printf "PRAGMA busy_timeout=5000;\nBEGIN IMMEDIATE;\nINSERT INTO t(who,v) VALUES('%s',%d);\nCOMMIT;\n" "$w" "$i"
+          done | "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$SQL3" "$CDB" >/dev/null 2>&1 ) &
+    done
+    wait
+    res="$(printf 'SELECT who,count(*),sum(v) FROM t GROUP BY who; PRAGMA integrity_check;\n' \
+        | "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$SQL3" "$CDB")"
+    expected=$(printf 'A|20|210\nB|20|210\nok')
+    [ "$res" = "$expected" ] && ok "sqlite WAL: two processes, integrity ok" || bad "sqlite WAL concurrency: $res"
+fi
+
+# 15. Go runtime: goroutines, timers, file I/O and net/http over kqueue/epoll.
+if command -v go >/dev/null; then
+    GD="$TMP/go"
+    mkdir -p "$GD"
+    cat > "$GD/main.go" <<'GEOF'
+package main
+
+import (
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"sync"
+	"time"
+)
+
+func main() {
+	var wg sync.WaitGroup
+	for i := 0; i < 3; i++ {
+		wg.Add(1)
+		go func(i int) { defer wg.Done(); time.Sleep(5 * time.Millisecond) }(i)
+	}
+	wg.Wait()
+	f, _ := os.CreateTemp("", "gt")
+	f.WriteString("hola")
+	f.Close()
+	b, _ := os.ReadFile(f.Name())
+	os.Remove(f.Name())
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "pong") })}
+	go srv.Serve(ln)
+	var resp *http.Response
+	var err error
+	for i := 0; i < 40; i++ {
+		resp, err = http.Get("http://" + ln.Addr().String() + "/")
+		if err == nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	body := ""
+	if err == nil {
+		bb, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		body = string(bb)
+	}
+	srv.Close()
+	fmt.Printf("go file=%s http=%s\n", string(b), body)
+}
+GEOF
+    echo "INFO  go toolchain: $(go version 2>/dev/null)"
+    build_out="$( cd "$GD" && timeout 120 env GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -o gprog main.go 2>&1 )"
+    if [ $? -eq 0 ]; then
+        set +e
+        out="$(timeout 30 "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$GD/gprog" 2>&1)"
+        go_rc=$?
+        set -e
+        if [ "$go_rc" -eq 0 ] && [ "$out" = "go file=hola http=pong" ]; then
+            ok "go: goroutines+file+net/http=$out"
+        else
+            bad "go runtime rc=$go_rc: $(echo "$out" | head -3 | tr '\n' ' ')"
+            # One-shot diagnosis: every import the freshly built binary misses.
+            ./zig-out/bin/wins_macho_corpus --lib-dir "$CORPUS/lib" --top 10 "$GD/gprog" 2>&1 |
+                sed -n '/PARETO/,$p' | head -12 | sed 's/^/      /'
+        fi
+    else
+        echo "SKIP  go (build failed): $(echo "$build_out" | tail -2 | tr '\n' ' ')"
+    fi
+else
+    echo "SKIP  go (toolchain not installed)"
+fi
+
+# 16. two more corpus binaries: pcre2grep and ncurses tset.
+PCRE2GREP="$CORPUS/pcre2/10.44/bin/pcre2grep"
+if [ -x "$PCRE2GREP" ]; then
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PCRE2GREP" --version)"
+    case "$out" in
+        *"pcre2grep version 10.44"*) ok "pcre2grep --version" ;;
+        *)                           bad "pcre2grep: $out" ;;
+    esac
+fi
+TSET="$CORPUS/ncurses/6.5/bin/tset"
+if [ -x "$TSET" ]; then
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$TSET" -V < /dev/null 2>/dev/null)"
+    case "$out" in
+        *"ncurses 6.5"*) ok "tset -V" ;;
+        *)               bad "tset: $out" ;;
+    esac
+fi
+
+# 17. gettext msginit: libtextstyle -> ncurses setupterm path.
+MSGINIT="$CORPUS/gettext/0.22.5/bin/msginit"
+if [ -x "$MSGINIT" ]; then
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$MSGINIT" --version)"
+    case "$out" in
+        msginit*) ok "msginit --version: $(echo "$out" | head -1)" ;;
+        *)        bad "msginit: $out" ;;
+    esac
+    # Homebrew Cellar relocation: the project-id helper is exec'd by path.
+    MPOT="$TMP/x.pot"
+    MPO="$TMP/x.po"
+    cat > "$MPOT" <<'POT'
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "Hello"
+msgstr ""
+POT
+    "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$MSGINIT" -i "$MPOT" -o "$MPO" --no-translator >/dev/null 2>&1
+    if grep -q 'Project-Id-Version' "$MPO" 2>/dev/null; then
+        ok "msginit writes .po (Cellar helper relocated)"
+    else
+        bad "msginit did not produce a .po"
+    fi
+fi
+
+# 18. nghttp2 tools: libc++ iostream (cout/cerr) + futures surface.
+for NG in nghttp nghttpd nghttpx h2load; do
+    NGB="$CORPUS/nghttp2/1.65.0/bin/$NG"
+    [ -x "$NGB" ] || continue
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$NGB" --version)"
+    case "$out" in
+        *"nghttp2/1.65.0"*) ok "$NG --version: $out" ;;
+        *)                  bad "$NG --version: $out" ;;
+    esac
+done
+
+# 19. git 2.45.0: version and a real init/add/commit/log cycle.
+GITB="$CORPUS/git/2.45.0/bin/git"
+if [ -x "$GITB" ]; then
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$GITB" --version)"
+    case "$out" in
+        "git version "*) ok "git --version: $out" ;;
+        *)               bad "git --version: $out" ;;
+    esac
+    GR="$TMP/gitrepo"
+    mkdir -p "$GR"
+    if ( cd "$GR" &&
+         "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$GITB" init -q . &&
+         printf 'hello\n' > a.txt &&
+         "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$GITB" add a.txt &&
+         "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$GITB" -c user.name=t -c user.email=t@e commit -q -m one &&
+         "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$GITB" fsck --no-progress &&
+         "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$GITB" log --oneline ) > "$TMP/git.log" 2>/dev/null; then
+        if grep -q " one$" "$TMP/git.log"; then
+            ok "git init/add/commit/fsck/log (zlib+sha1+index+refs)"
+        else
+            bad "git log did not show the commit: $(cat "$TMP/git.log")"
+        fi
+    else
+        bad "git init/add/commit cycle failed"
+    fi
+fi
+
+# 20. openssl 3.5.4: the bottle's own libcrypto runs (guest crypto code).
+OSSL="$CORPUS/openssl@3/3.5.4/bin/openssl"
+if [ -x "$OSSL" ]; then
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$OSSL" version)"
+    case "$out" in
+        "OpenSSL 3.5.4 "*) ok "openssl version: $(echo "$out" | head -1)" ;;
+        *)                 bad "openssl version: $out" ;;
+    esac
+    printf 'wins openssl\n' > "$TMP/o.txt"
+    got="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$OSSL" dgst -sha256 "$TMP/o.txt" | sed 's/.*= //')"
+    want="$(sha256sum "$TMP/o.txt" | cut -d' ' -f1)"
+    if [ "$got" = "$want" ]; then
+        ok "openssl dgst -sha256 == host oracle"
+    else
+        bad "openssl dgst: $got != $want"
+    fi
+    "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$OSSL" enc -aes-256-cbc -pbkdf2 -salt -pass pass:g -in "$TMP/o.txt" -out "$TMP/o.enc" >/dev/null 2>&1
+    "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$OSSL" enc -d -aes-256-cbc -pbkdf2 -pass pass:g -in "$TMP/o.enc" -out "$TMP/o.dec" >/dev/null 2>&1
+    if cmp -s "$TMP/o.txt" "$TMP/o.dec"; then
+        ok "openssl aes-256-cbc+pbkdf2 roundtrip"
+    else
+        bad "openssl aes roundtrip mismatch"
+    fi
+fi
+
+# 21. git keychain helper: CoreFoundation dicts + Security errSecItemNotFound.
+GITC="$CORPUS/git/2.45.0/libexec/git-core/git-credential-osxkeychain"
+if [ -x "$GITC" ]; then
+    if printf 'protocol=https\nhost=example.com\n\n' |
+       "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$GITC" get >/dev/null 2>&1; then
+        ok "git-credential-osxkeychain get: no keychain -> exit 0"
+    else
+        bad "git-credential-osxkeychain get failed"
+    fi
+fi
+
+# 22. arm64 is inspect-only: parse/report, never execute.
+if command -v zig >/dev/null 2>&1; then
+    printf 'int main(void){return 0;}' > "$TMP/arm64.c"
+    if zig cc -target aarch64-macos-none -o "$TMP/arm64" "$TMP/arm64.c" 2>/dev/null; then
+        out="$("$LOADER" --inspect-only --no-evidence "$TMP/arm64" 2>&1)"
+        case "$out" in
+            *"inspect: arch=arm64"*) ok "arm64 inspect: $(echo "$out" | head -1)" ;;
+            *)                       bad "arm64 inspect: $out" ;;
+        esac
+        if "$LOADER" --quiet --no-evidence "$TMP/arm64" >/dev/null 2>&1; then
+            bad "arm64 execution should be refused"
+        else
+            ok "arm64 execution refused (inspect-only)"
+        fi
+    fi
+fi
+
+# 23. posix_spawn: guest spawns a Linux child, applies dup2 and reaps it.
+if command -v zig >/dev/null 2>&1; then
+    cat > "$TMP/spawn.c" <<'SEOF'
+#include <spawn.h>
+#include <stdio.h>
+#include <sys/wait.h>
+extern char **environ;
+int main(void) {
+    pid_t p = 0;
+    char *av[] = {"/bin/echo", "hello-from-spawn", 0};
+    int r = posix_spawn(&p, "/bin/echo", 0, 0, av, environ);
+    if (r == 0) { int st = 0; waitpid(p, &st, 0); printf("spawn=%d\n", WEXITSTATUS(st)); }
+    else printf("spawn_err=%d\n", r);
+    return 0;
+}
+SEOF
+    if zig cc -target x86_64-macos-none -o "$TMP/spawn" "$TMP/spawn.c" 2>/dev/null; then
+        out="$("$LOADER" --quiet --no-evidence "$TMP/spawn")"
+        case "$out" in
+            *hello-from-spawn*spawn=0*) ok "posix_spawn to /bin/echo + waitpid" ;;
+            *)                          bad "posix_spawn: $out" ;;
+        esac
+    fi
+fi
+
+# 24. gh (Go + cgo): async preemption works through the signal bridge.
+GH="$CORPUS/gh/2.53.0/bin/gh"
+if [ -x "$GH" ]; then
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$GH" --version)"
+    case "$out" in
+        *"gh version 2.53.0"*) ok "gh --version: $(echo "$out" | head -1)" ;;
+        *)                     bad "gh --version: $out" ;;
+    esac
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$GH" --help)"
+    case "$out" in
+        *"Work seamlessly with GitHub"*) ok "gh --help renders" ;;
+        *)                               bad "gh --help: $out" ;;
+    esac
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$GH" completion -s bash | head -5)"
+    case "$out" in
+        *"__gh_debug"*) ok "gh completion -s bash" ;;
+        *)              bad "gh completion: $out" ;;
+    esac
+fi
+
+# 25. coreutils: ls -l (strmode + nl_langinfo), cat, sha256sum, sort.
+CORE="$CORPUS/coreutils/9.11/bin"
+if [ -x "$CORE/gls" ]; then
+    out="$(LC_ALL=C "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$CORE/gls" -l "$RG_DIR" 2>/dev/null)"
+    case "$out" in
+        *"-rw-r--r--"*|*"-rw-rw-r--"*) ok "coreutils gls -l: $(echo "$out" | sed -n '2p')" ;;
+        *)                             bad "gls -l: $out" ;;
+    esac
+    printf 'hello coreutils\n' > "$TMP/core.txt"
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$CORE/gcat" "$TMP/core.txt")"
+    case "$out" in
+        "hello coreutils") ok "coreutils gcat" ;;
+        *)                 bad "gcat: $out" ;;
+    esac
+    got="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$CORE/gsha256sum" "$TMP/core.txt" | cut -d' ' -f1)"
+    want="$(sha256sum "$TMP/core.txt" | cut -d' ' -f1)"
+    if [ "$got" = "$want" ]; then ok "coreutils sha256sum == host"; else bad "sha256sum: $got != $want"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" --env WINS_TEST=abc "$CORE/genv" 2>/dev/null | grep -c '^WINS_TEST=abc$')"
+    if [ "$out" = "1" ]; then ok "coreutils env sees --env via _NSGetEnviron"; else bad "genv --env: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$CORE/gdf" -h / 2>/dev/null | head -1)"
+    case "$out" in
+        "Filesystem"*) ok "coreutils df (getmntinfo): $(echo "$out" | head -1)" ;;
+        *)              bad "gdf: $out" ;;
+    esac
+    if "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$CORE/gstat" -f / 2>/dev/null | grep -q "Block size"; then
+        ok "coreutils statfs (gstat -f)"
+    else
+        bad "gstat -f: no Block size line"
+    fi
+    out="$(printf 'b\na\nc\n' | "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$CORE/gsort" | tr '\n' ',')"
+    case "$out" in
+        "a,b,c,") ok "coreutils sort" ;;
+        *)        bad "sort: $out" ;;
+    esac
+fi
+
+# 25. Optional network check: real GitHub API through gh.
+#     Disabled by default so the gate stays hermetic; set WINS_MACHO_NET_TESTS=1.
+if [ "${WINS_MACHO_NET_TESTS:-0}" = "1" ] && [ -x "$CORPUS/gh/2.53.0/bin/gh" ]; then
+    GHB="$CORPUS/gh/2.53.0/bin/gh"
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$GHB" api repos/cli/cli --jq .full_name)"
+    case "$out" in
+        "cli/cli") ok "gh api repos/cli/cli (network, REST)" ;;
+        *)         bad "gh api repos/cli/cli: $out" ;;
+    esac
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$GHB" api graphql -f query='{viewer{login}}' --jq .data.viewer.login)"
+    if [ -n "$out" ]; then ok "gh api graphql viewer=$out"; else bad "gh api graphql: empty"; fi
+    PYNET="$CORPUS/python@3.12/3.12.12/Frameworks/Python.framework/Versions/3.12/bin/python3.12"
+    if [ -x "$PYNET" ]; then
+        out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PYNET" -c 'import urllib.request; print(urllib.request.urlopen("http://example.com", timeout=20).status)' 2>/dev/null | tail -1)"
+        if [ "$out" = "200" ]; then ok "python urllib http 200"; else bad "python urllib http: $out"; fi
+        if [ -f /etc/ssl/certs/ca-certificates.crt ]; then
+            out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PYNET" -c 'import urllib.request; print(urllib.request.urlopen("https://example.com", timeout=20).status)' 2>/dev/null | tail -1)"
+            if [ "$out" = "200" ]; then ok "python urllib https 200 (guest OpenSSL, host CA fallback)"; else bad "python urllib https: $out"; fi
+        else
+            echo "SKIP  python urllib https (no host CA bundle)"
+        fi
+    fi
+fi
+
+# 25. --env K=V: guest envp and getenv see the override.
+ENVSUBST="$CORPUS/gettext/0.22.5/bin/envsubst"
+if [ -x "$ENVSUBST" ]; then
+    out="$(printf 'x=$FOO\n' | "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" --env FOO=bar "$ENVSUBST")"
+    case "$out" in
+        "x=bar") ok "--env FOO=bar reaches getenv" ;;
+        *)       bad "--env: $out" ;;
+    esac
+fi
+
+# 26. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
 if [ -n "$ORACLE" ]; then
     line="$(./zig-out/bin/wins_macho_diff --loader ./zig-out/bin/wins_macho --macho "$SQLITE3" \
         --oracle "$ORACLE" --mode sql --iterations 100 --seed 20261201 :memory: 2>&1 | tail -1)"
@@ -74,6 +599,41 @@ if [ -n "$ORACLE" ]; then
     esac
 else
     echo "SKIP  diff-fuzz (no Linux sqlite3 oracle)"
+fi
+
+# 27. CPython 3.12: framework stub re-exec (SETEXEC), flat-namespace extension
+#     bundles, guest env store, stdlib breadth, guest OpenSSL from the bottle.
+PY="$CORPUS/python@3.12/3.12.12/Frameworks/Python.framework/Versions/3.12/bin/python3.12"
+if [ -x "$PY" ]; then
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PY" --version 2>/dev/null | head -1)"
+    case "$out" in
+        "Python 3.12.12"*) ok "python --version: $out" ;;
+        *)                 bad "python --version: $out" ;;
+    esac
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PY" -c 'print(6*7)' 2>/dev/null | tail -1)"
+    if [ "$out" = "42" ]; then ok "python -c print(6*7)"; else bad "python arith: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PY" -c 'import json,hashlib,sqlite3,decimal; print(json.dumps({"a":1}), hashlib.sha256(b"x").hexdigest()[:8], sqlite3.connect(":memory:").execute("select 1+1").fetchone()[0], decimal.Decimal("1.5")*2)' 2>/dev/null | tail -1)"
+    if [ "$out" = '{"a": 1} 2d711642 2 3.0' ]; then ok "python stdlib: json/hashlib/sqlite3/decimal"; else bad "python stdlib: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PY" -c 'import ssl; v=ssl.OPENSSL_VERSION.split(); print(v[0], v[1])' 2>/dev/null | tail -1)"
+    if [ "$out" = "OpenSSL 3.5.4" ]; then ok "python ssl uses bottle OpenSSL $out"; else bad "python ssl: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PY" -c 'import subprocess; print(subprocess.run(["echo","hi"],capture_output=True,text=True).stdout.strip())' 2>/dev/null | tail -1)"
+    if [ "$out" = "hi" ]; then ok "python subprocess (fork+exec)"; else bad "python subprocess: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PY" -c 'import socket; print(socket.gethostname())' 2>/dev/null | tail -1)"
+    if [ -n "$out" ]; then ok "python socket gethostname=$out"; else bad "python socket: empty"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PY" -c 'import uuid; print(uuid.uuid1().version, uuid.uuid4().version)' 2>/dev/null | tail -1)"
+    if [ "$out" = "1 4" ]; then ok "python uuid1/uuid4 ($out)"; else bad "python uuid: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PY" -c 'import selectors; print(type(selectors.DefaultSelector()).__name__)' 2>/dev/null | tail -1)"
+    if [ "$out" = "KqueueSelector" ]; then ok "python selectors kqueue (stale-fd recovery)"; else bad "python selectors: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PY" -c 'import asyncio; print(asyncio.run(asyncio.sleep(0.01, result="async ok")))' 2>/dev/null | tail -1)"
+    if [ "$out" = "async ok" ]; then ok "python asyncio event loop"; else bad "python asyncio: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PY" -c 'import multiprocessing as mp
+mp.set_start_method("fork")
+def sq(x): return x*x
+if __name__ == "__main__":
+    with mp.Pool(2) as p: print(p.map(sq, [1,2,3]))' 2>/dev/null | tail -1)"
+    if [ "$out" = "[1, 4, 9]" ]; then ok "python multiprocessing Pool (fork+sem+shm)"; else bad "python multiprocessing: $out"; fi
+else
+    echo "SKIP  python (not in corpus)"
 fi
 
 echo

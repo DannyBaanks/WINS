@@ -41,10 +41,16 @@ test "adversarial: invalid magic, 32-bit, endian, fat" {
     try std.testing.expectError(error.FatBinaryUnsupported, parser.parse(gpa, &fat));
 }
 
-test "adversarial: incompatible architecture (arm64)" {
+test "adversarial: arm64 execution is inspect-only" {
     const gpa = std.testing.allocator;
     const arm64 = makeHeader(types.MH_MAGIC_64, types.CPU_TYPE_ARM64, 0, 0);
-    try std.testing.expectError(error.IncompatibleArchitecture, parser.parse(gpa, &arm64));
+    try std.testing.expectError(error.Arm64InspectOnly, parser.parse(gpa, &arm64));
+
+    var parsed = try parser.parseInspect(gpa, &arm64);
+    defer parsed.deinit();
+    try std.testing.expectEqual(types.CPU_TYPE_ARM64, parsed.header.cputype);
+    try std.testing.expectEqualStrings("arm64", types.archName(parsed.header.cputype, @bitCast(parsed.header.cpusubtype)));
+    try std.testing.expectEqualStrings("arm64e", types.archName(types.CPU_TYPE_ARM64, 2));
 }
 
 test "adversarial: sizeofcmds integer overflow and out of bounds" {
@@ -161,6 +167,25 @@ test "universal binary: selects x86_64 slice and rejects arm64-only" {
     // Now change Arch 1 to ARM64 as well -> must fail with IncompatibleArchitecture
     std.mem.writeInt(i32, buf[28..32], types.CPU_TYPE_ARM64, .big);
     try std.testing.expectError(error.IncompatibleArchitecture, parser.parse(gpa, &buf));
+}
+
+test "inspect: arm64-only universal selects an arm64 slice" {
+    const gpa = std.testing.allocator;
+    var buf: [80]u8 = .{0} ** 80;
+    std.mem.writeInt(u32, buf[0..4], types.FAT_MAGIC, .big);
+    std.mem.writeInt(u32, buf[4..8], 1, .big);
+    std.mem.writeInt(i32, buf[8..12], types.CPU_TYPE_ARM64, .big);
+    std.mem.writeInt(u32, buf[16..20], 48, .big);
+    std.mem.writeInt(u32, buf[20..24], 32, .big);
+    const arm_hdr = makeHeader(types.MH_MAGIC_64, types.CPU_TYPE_ARM64, 0, 0);
+    @memcpy(buf[48..80], &arm_hdr);
+
+    // Execution path cannot select an arm64 slice.
+    try std.testing.expectError(error.IncompatibleArchitecture, parser.parse(gpa, &buf));
+
+    var parsed = try parser.parseInspect(gpa, &buf);
+    defer parsed.deinit();
+    try std.testing.expectEqual(types.CPU_TYPE_ARM64, parsed.header.cputype);
 }
 
 test "chained fixups: parses imports and segment page starts" {
@@ -629,4 +654,74 @@ test "darwin sqlite3 ABI: statfs$INODE64, recursive pthread_mutexattr, malloc_zo
     const p = z_malloc(zone, 128) orelse return error.OutOfMemory;
     try std.testing.expect(z_size(zone, p) >= 128);
     z_free(zone, p);
+}
+
+test "stats: trap numbers classified (BSD / Mach / other) and shim calls counted" {
+    const stats = wins_macho.stats;
+    stats.reset();
+    stats.enabled = true;
+    defer {
+        stats.enabled = false;
+        stats.reset();
+    }
+
+    stats.noteTrap(0x2000004); // Darwin BSD SYS_write
+    stats.noteTrap(0x2000004);
+    stats.noteTrap(0x100001a); // mach_reply_port
+    stats.noteTrap(0xdead0001); // neither BSD nor Mach
+    stats.noteUnsupported();
+    stats.noteShim();
+
+    try std.testing.expectEqual(@as(u64, 4), stats.total_traps);
+    try std.testing.expectEqual(@as(u64, 1), stats.unsupported);
+    try std.testing.expectEqual(@as(u64, 1), stats.shim_calls);
+    try std.testing.expectEqual(@as(u64, 1), stats.other_counts);
+    try std.testing.expectEqual(@as(u32, 2), stats.bsd_counts[4]);
+    try std.testing.expectEqual(@as(u32, 1), stats.mach_counts[26]);
+    try std.testing.expectEqual(@as(u32, 0), stats.bsd_counts[26]);
+}
+
+test "getaddrinfo: Darwin EAI/AI constants map to Linux and back" {
+    const shims = wins_macho.shims;
+    // Linux glibc negative codes -> Darwin positive EAI_* values
+    try std.testing.expectEqual(@as(c_int, 0), shims.darwinEaiFromLinux(0));
+    try std.testing.expectEqual(@as(c_int, 8), shims.darwinEaiFromLinux(-2)); // NONAME
+    try std.testing.expectEqual(@as(c_int, 2), shims.darwinEaiFromLinux(-3)); // AGAIN
+    try std.testing.expectEqual(@as(c_int, 5), shims.darwinEaiFromLinux(-6)); // FAMILY
+    try std.testing.expectEqual(@as(c_int, 11), shims.darwinEaiFromLinux(-11)); // SYSTEM
+    // Darwin AI_NUMERICSERV 0x1000 -> Linux 0x400, other flags preserved
+    try std.testing.expectEqual(@as(c_int, 0x400), shims.linuxAiFlagsFromDarwin(0x1000));
+    try std.testing.expectEqual(@as(c_int, 0x2 | 0x400), shims.linuxAiFlagsFromDarwin(0x2 | 0x1000));
+    try std.testing.expectEqual(@as(c_int, 0x1 | 0x20), shims.linuxAiFlagsFromDarwin(0x1 | 0x20));
+}
+
+test "termios: Darwin<->Linux translation (72 B vs 60 B, flags, c_cc, speeds)" {
+    const t = wins_macho.termios;
+    var dt: t.DarwinTermios = std.mem.zeroes(t.DarwinTermios);
+    dt.c_iflag = 0x100 | 0x200; // ICRNL | IXON
+    dt.c_oflag = 0x1 | 0x2; // OPOST | ONLCR
+    dt.c_cflag = 0x300 | 0x800 | 0x1000; // CS8 | CREAD | PARENB
+    dt.c_lflag = 0x8 | 0x100 | 0x80; // ECHO | ICANON | ISIG
+    dt.c_cc[8] = 3; // VINTR -> Linux 0
+    dt.c_cc[16] = 1; // VMIN -> Linux 6
+    dt.c_ispeed = 9600;
+    dt.c_ospeed = 115200;
+
+    const lt = t.toLinux(&dt);
+    try std.testing.expectEqual(@as(u32, 0x100 | 0x200), lt.c_iflag);
+    try std.testing.expectEqual(@as(u32, 0x1 | 0x4), lt.c_oflag); // ONLCR moved
+    try std.testing.expect((lt.c_cflag & 0x30) == 0x30); // CS8
+    try std.testing.expect((lt.c_cflag & 0x80) != 0); // CREAD
+    try std.testing.expect((lt.c_lflag & 0x2) != 0); // ICANON
+    try std.testing.expect((lt.c_lflag & 0x1) != 0); // ISIG
+    try std.testing.expectEqual(@as(u8, 3), lt.c_cc[0]);
+    try std.testing.expectEqual(@as(u8, 1), lt.c_cc[6]);
+
+    const back = t.toDarwin(&lt);
+    try std.testing.expect((back.c_oflag & 0x2) != 0); // ONLCR back to Darwin bit
+    try std.testing.expect((back.c_lflag & 0x100) != 0); // ICANON
+    try std.testing.expectEqual(@as(u8, 3), back.c_cc[8]);
+    try std.testing.expectEqual(@as(u8, 1), back.c_cc[16]);
+    try std.testing.expectEqual(@as(u64, 9600), back.c_ispeed);
+    try std.testing.expectEqual(@as(u64, 115200), back.c_ospeed);
 }

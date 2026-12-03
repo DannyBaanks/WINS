@@ -1,0 +1,30 @@
+# nghttp2 CLI tools under WINS-MachO (raw)
+# date: 2026-12-02T12:20:17-06:00
+# extra bottles: jemalloc 5.3.1, libev 4.33, c-ares 1.34.1 (digests in git history)
+
+$ wins_macho nghttp --version
+symbol=__ZNSt3__114basic_iostreamIcNS_11char_traitsIcEEED2Ev
+requested_by=zig-out/real-corpus/nghttp2/1.65.0/bin/nghttp
+resolution_path=/usr/lib/libc++.1.dylib
+wins_macho failed: UnresolvedSymbol
+
+## corpus audit missing set (24)
+=== PARETO TOP-18 MISSING DARWIN SYMBOLS (18 unique) ===
+__ZNSt3__114basic_iostreamIcNS_11char_traitsIcEEED2Ev
+__ZNSt3__114basic_ofstreamIcNS_11char_traitsIcEEE4openEPKcj
+__ZNSt3__115basic_streambufIcNS_11char_traitsIcEEEC2Ev
+__ZNSt3__115basic_streambufIcNS_11char_traitsIcEEED2Ev
+__ZNSt3__18ios_base33__set_badbit_and_consider_rethrowEv
+__ZNSt3__18ios_base4initEPv
+__ZNSt3__18ios_base5clearEj
+__ZNSt3__19basic_iosIcNS_11char_traitsIcEEED2Ev
+__ZNSt3__1plIcNS_11char_traitsIcEENS_9allocatorIcEEEENS_12basic_stringIT_T0_T1_EEPKS6_RKS9_
+__ZTTNSt3__114basic_ifstreamIcNS_11char_traitsIcEEEE
+__ZTTNSt3__114basic_ofstreamIcNS_11char_traitsIcEEEE
+__ZTTNSt3__118basic_stringstreamIcNS_11char_traitsIcEENS_9allocatorIcEEEE
+__ZTVN10__cxxabiv120__function_type_infoE
+__ZTVN10__cxxabiv129__pointer_to_member_type_infoE
+__ZTVNSt3__114basic_ifstreamIcNS_11char_traitsIcEEEE
+__ZTVNSt3__114basic_ofstreamIcNS_11char_traitsIcEEEE
+__ZTVNSt3__115basic_stringbufIcNS_11char_traitsIcEENS_9allocatorIcEEEE
+__ZTVNSt3__118basic_stringstreamIcNS_11char_traitsIcEENS_9allocatorIcEEEE

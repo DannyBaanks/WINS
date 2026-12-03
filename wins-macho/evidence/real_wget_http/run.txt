@@ -1,0 +1,8 @@
+# wget http end-to-end (raw)
+# date: 2026-12-02T01:39:17-06:00
+# target: a1857a78de69b58560bfa4092ebb22f48231539ebb7fc37ace09ea42fe61e352 wget/1.24.5/bin/wget
+# corpus: zig-out/real-corpus (lib-dir zig-out/real-corpus/lib)
+# cmd: wins_macho --lib-dir ... wget -qO- http://example.com
+# bytes: 576
+
+<!doctype html><html lang=en><head><meta charset=utf-8><link rel=icon href=data:,><meta name=viewport content="width=device-width,initial-scale=1"><title>Example Domain</title><style>html{color-scheme:light dark;background:light-dark(#eee,#222)}body{font:16px/1.6 system-ui,sans-serif;max-width:26em;margin:auto;padding:25vh 2em 2em;text-align:center}</style></head><body><p>This domain is for use in

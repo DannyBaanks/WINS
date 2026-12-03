@@ -122,6 +122,8 @@ pub fn mapImage(allocator: std.mem.Allocator, path: []const u8, parsed: parser.P
     var entry_addr: ?usize = null;
     if (parsed.main_entry) |ep| {
         entry_addr = actual_base + @as(usize, @intCast(ep.entryoff));
+    } else if (parsed.unixthread_entry) |e| {
+        entry_addr = @intCast(@as(i64, @bitCast(e)) + slide); // LC_UNIXTHREAD (Go, older binaries)
     }
 
     return .{

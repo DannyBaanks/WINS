@@ -8,6 +8,9 @@ The fixtures (`fixtures/target_*`) are hand-written probes. This note covers the
 next step: software that was compiled by a normal macOS toolchain, links real
 system dylibs, uses Homebrew's prefix, and was never written to be emulated.
 
+The corpus has since grown to 11 bottles / 48 executables; the measured
+blockers and the next frontier are in [`GAP_2026-12-02.md`](GAP_2026-12-02.md).
+
 ## Corpus
 
 | Tool | Bottle | Binary SHA-256 | Size | Built with |
@@ -21,9 +24,14 @@ pins the layer SHA-256 and verifies the extracted binaries:
 
 ```bash
 cd wins-macho
-./tools/fetch_real_corpus.sh                       # -> /tmp/wins-macho-corpus
+./tools/fetch_real_corpus.sh                       # -> zig-out/real-corpus
 ./tools/fetch_real_corpus.sh /some/other/prefix    # or any prefix
 ```
+
+The default prefix is **relative** (`zig-out/real-corpus`, gitignored) on
+purpose: run artifacts then record portable target paths instead of a private
+host path, and the corpus survives `/tmp` cleaners. Evidence committed before
+2026-12-02 used a `/tmp` prefix; it is hash-pinned either way.
 
 ## SQLite 3.46.0 CLI
 
@@ -123,6 +131,33 @@ Raw log with hashes: `evidence/real_sqlite3_3.46.0_diff_sql100/run.txt`.
 - **Runtime bits**: `dlclose`, `dlerror`, `gethostuuid`, `srandomdev`, `atof`,
   `strtoll`, `trunc`, `sqrt`, `strcspn`.
 
+## Instrumentation (`--stats`)
+
+`wins_macho --stats` counts shim calls and every trapped Darwin BSD syscall or
+Mach trap by number, and prints one block on stderr at exit (also from the
+`exit`/`_exit` shims and from the crash path):
+
+```text
+=== WINS-MACHO STATS ===
+shim_calls=368 darwin_traps=0 unsupported=0 other_traps=0
+bsd_syscalls: (none)
+mach_traps: (none)
+```
+
+Control case (`fixtures/target_c_syscall_probe`, which issues raw syscalls):
+
+```text
+shim_calls=0 darwin_traps=2 unsupported=1 other_traps=0
+bsd_syscalls (num=count): 4=1
+mach_traps (num=count): 26=1
+```
+
+So a libc-driven binary needs **zero** kernel translation today, and the only
+unmet boundary in the fixture is `mach_reply_port`. The gate asserts
+`unsupported=0` for the sqlite3 run. Targets that call `exit()` from their own
+code still get a `verdict.md` (marked `Terminated via: exit() shim`) instead of
+leaving the evidence directory half-written.
+
 ## Limits (NOT_DEMONSTRATED)
 
 - One machine, one Linux userland; behaviour is verified as far as the runs above.
@@ -132,8 +167,9 @@ Raw log with hashes: `evidence/real_sqlite3_3.46.0_diff_sql100/run.txt`.
 - `arm64` Mach-O is still inspect-only (`IncompatibleArchitecture`).
 - The `readline` shim has no line editing or tab completion; interactive use is
   "read a line, echo the prompt".
-- No multi-process SQLite concurrency (two writers on one WAL database) was
-  exercised; WAL works single-process.
+- Multi-process WAL is now exercised (`evidence/real_sqlite_concurrency/`):
+  two independent loader processes, 50 `BEGIN IMMEDIATE` each with
+  `busy_timeout=5000`, both commit and `integrity_check` is `ok`.
 - The SQL differential compares 100 seeded scripts, not an exhaustive semantic
   equivalence proof between SQLite 3.46.0 and 3.53.2.
 
@@ -143,15 +179,17 @@ Raw log with hashes: `evidence/real_sqlite3_3.46.0_diff_sql100/run.txt`.
 cd wins-macho
 zig build && zig build test
 ./tools/fetch_real_corpus.sh
-./tools/gate_real_corpus.sh          # 6 checks; exits non-zero on any divergence
+./tools/gate_real_corpus.sh          # 7 checks; exits non-zero on any divergence
 ```
 
 `gate_real_corpus.sh` runs the version banner, both SQL workloads against the
-Linux oracle, both `tree` invocations and the 100-iteration SQL differential.
+Linux oracle, a `--stats` kernel-boundary check (`unsupported=0`), both `tree`
+invocations and the 100-iteration SQL differential. The same sequence runs in
+GitHub Actions (`.github/workflows/wins-macho.yml`).
 The explicit commands, if you want each artifact:
 
 ```bash
-C=/tmp/wins-macho-corpus
+C=zig-out/real-corpus
 ./zig-out/bin/wins_macho --run-id repro_sqlite_ver   "$C/sqlite/3.46.0/bin/sqlite3" --version
 ./zig-out/bin/wins_macho --run-id repro_sqlite_work  "$C/sqlite/3.46.0/bin/sqlite3" /tmp/wl.db < docs/workload.sql
 ./zig-out/bin/wins_macho --run-id repro_tree_dir     "$C/tree/2.3.2/bin/tree" -L 1 "$C/tree"

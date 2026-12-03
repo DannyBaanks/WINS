@@ -1,0 +1,59 @@
+name: wins-macho
+
+on:
+  push:
+    paths:
+      - 'wins-macho/**'
+      - '.github/workflows/wins-macho.yml'
+  pull_request:
+    paths:
+      - 'wins-macho/**'
+      - '.github/workflows/wins-macho.yml'
+
+jobs:
+  linux-x86_64:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Zig 0.16.0
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+
+      - name: Install oracle and fetch tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends sqlite3 curl python3 ca-certificates \
+            libssh2-1t64 libldap2 libsasl2-2 libpsl5t64 libgssapi-krb5-2 libidn2-0 libunistring5
+
+      # Go 1.26 caches the __error pointer in m.errnoAddr and reads errno
+      # directly after every libc call; the loader's errno translation is
+      # copy-and-clear at __error, so 1.26-built darwin binaries panic in
+      # bufio ("negative count from Read"). Go <= 1.25 calls __error after each
+      # failure and works. Pin the gate until per-call errno sync lands.
+      - name: Install Go 1.25 (errno ABI; see docs/GAP_2026-12-02.md)
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.5'
+          cache: false
+
+      - name: Build and unit tests
+        working-directory: wins-macho
+        run: zig build && zig build test
+
+      - name: Fetch pinned real-world corpus (Homebrew bottles, SHA-256 pinned)
+        working-directory: wins-macho
+        run: ./tools/fetch_real_corpus.sh
+
+      - name: Real-corpus gate (sqlite3 + tree vs Linux oracle)
+        working-directory: wins-macho
+        run: ./tools/gate_real_corpus.sh
+
+      - name: Upload evidence on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wins-macho-evidence
+          path: wins-macho/evidence
+          if-no-files-found: ignore

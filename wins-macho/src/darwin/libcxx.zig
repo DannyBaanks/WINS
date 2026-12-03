@@ -128,6 +128,14 @@ comptime {
     std.debug.assert(@sizeOf(LibcxxString) == 24);
 }
 
+pub fn shim_string_find(self: *const LibcxxString, c: u8, pos: usize) callconv(.c) usize {
+    if (trace.active_tracer) |t| t.recordExternalCall("__ZNKSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE4findEcm");
+    const str = self.slice();
+    if (pos >= str.len) return std.math.maxInt(usize);
+    if (std.mem.indexOfScalarPos(u8, str, pos, c)) |i| return i;
+    return std.math.maxInt(usize);
+}
+
 pub fn shim_string_dtor(self: *LibcxxString) callconv(.c) void {
     if (trace.active_tracer) |t| t.recordExternalCall("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEED1Ev");
     if (self.isLong()) {
@@ -1308,3 +1316,541 @@ pub fn shim_throw_system_error(ev: c_int, what_arg: ?[*:0]const u8) callconv(.c)
     std.debug.print("WINS-LIBCXX: std::system_error(ev={d}): {s}\n", .{ ev, msg });
     abort();
 }
+
+// ============================================================================
+// Minimal std::__1 iostream surface (error-path streams for CLI tools).
+// The objects are inert: they only need to exist and not crash when bound.
+// ============================================================================
+
+pub var cerr_storage: [256]u8 align(16) = [_]u8{0} ** 256;
+pub var cout_storage: [256]u8 align(16) = [_]u8{0} ** 256;
+pub var ctype_id_storage: [32]u8 align(16) = [_]u8{0} ** 32;
+var facet_dummy: [64]u8 align(16) = [_]u8{0} ** 64;
+
+pub fn shim_cerr() callconv(.c) *anyopaque {
+    return &cerr_storage;
+}
+
+pub fn shim_use_facet(_: ?*const anyopaque, _: ?*const anyopaque) callconv(.c) ?*anyopaque {
+    return &facet_dummy;
+}
+
+pub fn shim_ios_getloc(_: ?*const anyopaque) callconv(.c) ?*anyopaque {
+    return null; // empty locale (single pointer ABI)
+}
+
+pub fn shim_ostream_put(self: ?*anyopaque, c: u8) callconv(.c) ?*anyopaque {
+    if (ostreamBuf(self)) |sb| _ = sb_xsputn(sb, @as([*]const u8, @ptrCast(&c)), 1);
+    return self;
+}
+
+pub fn shim_ostream_flush(self: ?*anyopaque) callconv(.c) ?*anyopaque {
+    return self;
+}
+
+pub fn shim_ostream_sentry_ctor(self: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
+    if (self) |p| @as(*u8, @ptrCast(@alignCast(p))).* = 1;
+}
+pub fn shim_ostream_sentry_ctor1(self: ?*anyopaque) callconv(.c) void {
+    if (self) |p| @as(*u8, @ptrCast(@alignCast(p))).* = 1;
+}
+pub fn shim_ostream_sentry_dtor(_: ?*anyopaque) callconv(.c) void {}
+
+pub fn noop() callconv(.c) void {}
+
+// void basic_string::__grow_by_and_replace(old_cap, delta_cap, old_size,
+//      n_copy, n_del, n_add, const char* new_stuff)
+// Rebuilds the string as old[0..n_copy] + new_stuff[0..n_add] + old[n_copy+n_del..).
+pub fn shim_string_grow_replace(
+    self: *LibcxxString,
+    old_cap: usize,
+    delta_cap: usize,
+    old_size: usize,
+    n_copy: usize,
+    n_del: usize,
+    n_add: usize,
+    new_stuff: ?[*]const u8,
+) callconv(.c) void {
+    _ = old_cap;
+    _ = delta_cap;
+    if (trace.active_tracer) |t| t.recordExternalCall("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE21__grow_by_and_replaceEmmmmmmPKc");
+    const old = self.slice();
+    const old_copy = std.heap.c_allocator.dupe(u8, old) catch abort();
+    defer std.heap.c_allocator.free(old_copy);
+
+    const safe_copy = @min(n_copy, old_copy.len);
+    const tail_start = @min(safe_copy + n_del, old_copy.len);
+    const tail = old_copy[tail_start..];
+    const add = if (new_stuff) |p| p[0..n_add] else &[_]u8{};
+
+    const total = safe_copy + add.len + tail.len;
+    const out = std.heap.c_allocator.alloc(u8, total) catch abort();
+    defer std.heap.c_allocator.free(out);
+    @memcpy(out[0..safe_copy], old_copy[0..safe_copy]);
+    if (add.len > 0) @memcpy(out[safe_copy .. safe_copy + add.len], add);
+    if (tail.len > 0) @memcpy(out[safe_copy + add.len ..], tail);
+
+    var fresh: LibcxxString = std.mem.zeroes(LibcxxString);
+    fresh.assignSlice(out);
+    if (self.isLong()) {
+        if (self.long.data) |p| free(@ptrCast(p));
+    }
+    self.* = fresh;
+    _ = old_size;
+}
+
+pub fn shim_string_erase(self: *LibcxxString, pos: usize, n: usize) callconv(.c) *LibcxxString {
+    if (trace.active_tracer) |t| t.recordExternalCall("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE5eraseEmm");
+    const s = self.slice();
+    if (pos > s.len) return self;
+    const del = @min(n, s.len - pos);
+    const tmp = std.heap.c_allocator.dupe(u8, s) catch abort();
+    defer std.heap.c_allocator.free(tmp);
+    const keep = tmp.len - del;
+    if (keep != tmp.len) {
+        var out = std.heap.c_allocator.alloc(u8, keep) catch abort();
+        defer std.heap.c_allocator.free(out);
+        if (pos > 0) @memcpy(out[0..pos], tmp[0..pos]);
+        if (keep > pos) @memcpy(out[pos..], tmp[pos + del ..]);
+        var fresh: LibcxxString = std.mem.zeroes(LibcxxString);
+        fresh.assignSlice(out);
+        if (self.isLong()) {
+            if (self.long.data) |p| free(@ptrCast(p));
+        }
+        self.* = fresh;
+    }
+    return self;
+}
+
+fn replaceWithConcat(self: *LibcxxString, a: []const u8, b: []const u8) void {
+    const total = a.len + b.len;
+    const out = std.heap.c_allocator.alloc(u8, total) catch abort();
+    defer std.heap.c_allocator.free(out);
+    if (a.len > 0) @memcpy(out[0..a.len], a);
+    if (b.len > 0) @memcpy(out[a.len..], b);
+    var fresh: LibcxxString = std.mem.zeroes(LibcxxString);
+    fresh.assignSlice(out);
+    if (self.isLong()) {
+        if (self.long.data) |p| free(@ptrCast(p));
+    }
+    self.* = fresh;
+}
+
+pub fn shim_string_append(self: *LibcxxString, p: ?[*]const u8, n: usize) callconv(.c) *LibcxxString {
+    if (trace.active_tracer) |t| t.recordExternalCall("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6appendEPKcm");
+    const old = std.heap.c_allocator.dupe(u8, self.slice()) catch abort();
+    defer std.heap.c_allocator.free(old);
+    const add = if (p) |q| q[0..n] else &[_]u8{};
+    var fresh: LibcxxString = std.mem.zeroes(LibcxxString);
+    var out = std.heap.c_allocator.alloc(u8, old.len + add.len) catch abort();
+    defer std.heap.c_allocator.free(out);
+    @memcpy(out[0..old.len], old);
+    if (add.len > 0) @memcpy(out[old.len..], add);
+    fresh.assignSlice(out);
+    if (self.isLong()) {
+        if (self.long.data) |q| free(@ptrCast(q));
+    }
+    self.* = fresh;
+    return self;
+}
+
+pub fn shim_string_append_cstr(self: *LibcxxString, p: ?[*:0]const u8) callconv(.c) *LibcxxString {
+    if (trace.active_tracer) |t| t.recordExternalCall("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6appendEPKc");
+    const s = if (p) |q| std.mem.span(q) else "";
+    return shim_string_append(self, s.ptr, s.len);
+}
+
+pub fn shim_string_append_char(self: *LibcxxString, c: u8, n: usize) callconv(.c) *LibcxxString {
+    if (trace.active_tracer) |t| t.recordExternalCall("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6appendEm");
+    const old = std.heap.c_allocator.dupe(u8, self.slice()) catch abort();
+    defer std.heap.c_allocator.free(old);
+    const out = std.heap.c_allocator.alloc(u8, old.len + n) catch abort();
+    defer std.heap.c_allocator.free(out);
+    @memcpy(out[0..old.len], old);
+    @memset(out[old.len..], c);
+    var fresh: LibcxxString = std.mem.zeroes(LibcxxString);
+    fresh.assignSlice(out);
+    if (self.isLong()) {
+        if (self.long.data) |q| free(@ptrCast(q));
+    }
+    self.* = fresh;
+    return self;
+}
+
+pub fn shim_string_assign_bytes(self: *LibcxxString, p: ?[*]const u8, n: usize) callconv(.c) *LibcxxString {
+    if (trace.active_tracer) |t| t.recordExternalCall("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6assignEPKcm");
+    const s = if (p) |q| q[0..n] else &[_]u8{};
+    self.assignSlice(s);
+    return self;
+}
+
+pub fn shim_string_push_back(self: *LibcxxString, c: u8) callconv(.c) void {
+    if (trace.active_tracer) |t| t.recordExternalCall("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE9push_backEc");
+    _ = shim_string_append(self, @as([*]const u8, @ptrCast(&c)), 1);
+}
+
+pub fn shim_string_insert(self: *LibcxxString, pos: usize, p: ?[*]const u8, n: usize) callconv(.c) *LibcxxString {
+    if (trace.active_tracer) |t| t.recordExternalCall("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6insertEmPKcm");
+    const old = std.heap.c_allocator.dupe(u8, self.slice()) catch abort();
+    defer std.heap.c_allocator.free(old);
+    const at = @min(pos, old.len);
+    const add = if (p) |q| q[0..n] else &[_]u8{};
+    const out = std.heap.c_allocator.alloc(u8, old.len + add.len) catch abort();
+    defer std.heap.c_allocator.free(out);
+    @memcpy(out[0..at], old[0..at]);
+    if (add.len > 0) @memcpy(out[at .. at + add.len], add);
+    @memcpy(out[at + add.len ..], old[at..]);
+    var fresh: LibcxxString = std.mem.zeroes(LibcxxString);
+    fresh.assignSlice(out);
+    if (self.isLong()) {
+        if (self.long.data) |q| free(@ptrCast(q));
+    }
+    self.* = fresh;
+    return self;
+}
+
+pub fn shim_string_resize(self: *LibcxxString, n: usize, c: u8) callconv(.c) void {
+    if (trace.active_tracer) |t| t.recordExternalCall("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6resizeEmc");
+    const old = std.heap.c_allocator.dupe(u8, self.slice()) catch abort();
+    defer std.heap.c_allocator.free(old);
+    const out = std.heap.c_allocator.alloc(u8, n) catch abort();
+    defer std.heap.c_allocator.free(out);
+    const keep = @min(n, old.len);
+    if (keep > 0) @memcpy(out[0..keep], old[0..keep]);
+    if (n > keep) @memset(out[keep..], c);
+    var fresh: LibcxxString = std.mem.zeroes(LibcxxString);
+    fresh.assignSlice(out);
+    if (self.isLong()) {
+        if (self.long.data) |q| free(@ptrCast(q));
+    }
+    self.* = fresh;
+}
+
+pub fn shim_string_copy_assign(self: *LibcxxString, other: *const LibcxxString) callconv(.c) *LibcxxString {
+    if (trace.active_tracer) |t| t.recordExternalCall("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEEaSERKS5_");
+    if (@intFromPtr(self) == @intFromPtr(other)) return self;
+    const copy = std.heap.c_allocator.dupe(u8, other.slice()) catch abort();
+    defer std.heap.c_allocator.free(copy);
+    self.assignSlice(copy);
+    return self;
+}
+
+pub fn shim_string_append_string(self: *LibcxxString, other: *const LibcxxString) callconv(.c) *LibcxxString {
+    if (trace.active_tracer) |t| t.recordExternalCall("__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6appendERKS5_");
+    const add = std.heap.c_allocator.dupe(u8, other.slice()) catch abort();
+    defer std.heap.c_allocator.free(add);
+    return shim_string_append(self, add.ptr, add.len);
+}
+
+pub fn shim_filebuf_open(_: ?*anyopaque, _: ?[*:0]const u8, _: u32) callconv(.c) ?*anyopaque {
+    // Inert: no C++ file streams until a real filebuf is needed.
+    return null;
+}
+pub fn shim_filebuf_close(_: ?*anyopaque) callconv(.c) ?*anyopaque {
+    return null;
+}
+pub fn shim_filebuf_is_open(_: ?*const anyopaque) callconv(.c) u8 {
+    return 0;
+}
+
+pub fn shim_filebuf_ctor(self: ?*anyopaque) callconv(.c) void {
+    const p = self orelse return;
+    const bytes: [*]u8 = @ptrCast(p);
+    @memset(bytes[0..256], 0);
+}
+pub fn shim_filebuf_dtor(_: ?*anyopaque) callconv(.c) void {}
+
+pub fn shim_istream_sentry_ctor(_: ?*anyopaque, _: u8) callconv(.c) void {}
+pub fn shim_istream_sentry_dtor(_: ?*anyopaque) callconv(.c) void {}
+
+pub fn shim_ostream_self(self: ?*anyopaque) callconv(.c) ?*anyopaque {
+    return self;
+}
+
+pub fn shim_steady_clock_now() callconv(.c) i64 {
+    var ts: std.c.timespec = undefined;
+    _ = clock_gettime(1, &ts); // CLOCK_MONOTONIC
+    return ts.sec * 1_000_000_000 + ts.nsec;
+}
+
+pub fn shim_random_device_ctor(self: ?*anyopaque, _: ?*const anyopaque) callconv(.c) void {
+    const p = self orelse return;
+    const bytes: [*]u8 = @ptrCast(p);
+    @memset(bytes[0..32], 0);
+}
+pub fn shim_random_device_dtor(_: ?*anyopaque) callconv(.c) void {}
+
+pub fn shim_random_device_call(_: ?*anyopaque) callconv(.c) u32 {
+    var v: u32 = 0;
+    const rc = std.os.linux.getrandom(@ptrCast(&v), 4, 0);
+    if (@as(isize, @bitCast(rc)) < 0) return 0;
+    return v;
+}
+
+// ============================================================================
+// Inert stream vtables / VTTs and the remaining iostream stubs nghttp2 needs.
+// Only the symbol addresses matter unless the program really uses the stream.
+// ============================================================================
+
+pub fn inertVfunc() callconv(.c) usize {
+    return 0;
+}
+
+pub var inert_vtable: [8]?*const anyopaque =
+    .{ null, null, &inertVfunc, &inertVfunc, &inertVfunc, &inertVfunc, &inertVfunc, &inertVfunc };
+pub var inert_vtt: [2]?*const anyopaque = .{ &inert_vtable, &inert_vtable };
+pub var cxxabi_rtti_vtable: [8]?*const anyopaque =
+    .{ null, null, &inertVfunc, &inertVfunc, &inertVfunc, &inertVfunc, &inertVfunc, &inertVfunc };
+
+pub fn shim_streambuf_ctor(self: ?*anyopaque) callconv(.c) void {
+    const p = self orelse return;
+    const bytes: [*]u8 = @ptrCast(p);
+    @memset(bytes[0..128], 0);
+}
+
+pub fn shim_stringstream_plus_cstr(lhs: ?[*:0]const u8, rhs: *const LibcxxString) callconv(.c) LibcxxString {
+    var out: LibcxxString = std.mem.zeroes(LibcxxString);
+    const a = if (lhs) |p| std.mem.span(p) else "";
+    const b = rhs.slice();
+    const buf = std.heap.c_allocator.alloc(u8, a.len + b.len) catch return out;
+    defer std.heap.c_allocator.free(buf);
+    if (a.len > 0) @memcpy(buf[0..a.len], a);
+    if (b.len > 0) @memcpy(buf[a.len..], b);
+    out.assignSlice(buf);
+    return out;
+}
+
+var new_handler_slot: ?*const fn () callconv(.c) void = null;
+
+pub fn shim_set_new_handler(h: ?*const fn () callconv(.c) void) callconv(.c) ?*const fn () callconv(.c) void {
+    const old = new_handler_slot;
+    new_handler_slot = h;
+    return old;
+}
+
+pub fn shim_get_new_handler() callconv(.c) ?*const fn () callconv(.c) void {
+    return new_handler_slot;
+}
+
+pub fn shim_throw_abort() callconv(.c) noreturn {
+    abort();
+}
+
+// Itanium C++ ABI guard variables: 0 = uninitialized, 1 = initializing, 2 = done.
+pub fn shim_cxa_guard_acquire(guard: *u8) callconv(.c) c_int {
+    while (true) {
+        const old = @cmpxchgStrong(u8, guard, 0, 1, .acquire, .monotonic);
+        if (old == null) return 1;
+        if (old.? == 2) return 0;
+        std.Thread.yield() catch {};
+    }
+}
+
+pub fn shim_cxa_guard_release(guard: *u8) callconv(.c) void {
+    @atomicStore(u8, guard, 2, .release);
+}
+
+pub fn shim_cxa_guard_abort(guard: *u8) callconv(.c) void {
+    @atomicStore(u8, guard, 0, .release);
+}
+
+// libc++ basic_ofstream/basic_ifstream layout (x86_64, ABI v1):
+//   +0x000 vptr (primary, vtable address point V+0x18)
+//   +0x008 basic_filebuf
+//   +0x1A0 basic_ios (virtual base; vptr = V+0x40)
+// The construction code reads the virtual-base offset from vptr[-3], so the
+// vtable needs those slots; a flat inert table makes the global constructor
+// read garbage and segfault.
+pub var ofstream_vtable: [16]?*const anyopaque = .{
+    @ptrFromInt(0x1A0), null, null, &inertVfunc, &inertVfunc, null,
+    @ptrFromInt(@as(usize, @bitCast(@as(isize, -0x1A0)))), null,
+    &inertVfunc, &inertVfunc, &inertVfunc, &inertVfunc, &inertVfunc, &inertVfunc, &inertVfunc, &inertVfunc,
+};
+pub var ofstream_vtt: [4]?*const anyopaque = .{
+    @ptrCast(&ofstream_vtable[8]), @ptrCast(&ofstream_vtable[3]), @ptrCast(&ofstream_vtable[8]), null,
+};
+
+// ============================================================================
+// Minimal real std::cout/std::cerr: ostream vtable with the correct virtual-base
+// offset (std::ostream layout: vptr @0, std::ios @8; ios_base fields follow),
+// a streambuf whose xsputn/overflow write to the fd, and an identity ctype
+// facet so widen('\n') works.
+// ============================================================================
+
+pub fn sbWrite(fd: c_int, s: [*]const u8, n: usize) usize {
+    var off: usize = 0;
+    while (off < n) {
+        const rc = std.c.write(fd, s + off, n - off);
+        if (rc <= 0) break;
+        off += @intCast(rc);
+    }
+    return off;
+}
+
+pub fn sb_xsputn(_: ?*anyopaque, s: ?[*]const u8, n: usize) callconv(.c) usize {
+    const p = s orelse return 0;
+    return sbWrite(1, p, n);
+}
+
+pub fn sb_overflow(_: ?*anyopaque, c: u8) callconv(.c) u8 {
+    const b = [_]u8{c};
+    _ = sbWrite(1, &b, 1);
+    return c;
+}
+
+pub fn sb_sync(_: ?*anyopaque) callconv(.c) c_int {
+    return 0;
+}
+
+pub fn ctype_widen(_: ?*anyopaque, c: c_int) callconv(.c) c_int {
+    return c;
+}
+
+fn inertSlot() callconv(.c) usize {
+    return 0;
+}
+
+// index 3 = address point. slot N lives at index 3+N.
+pub var ostream_vtable: [16]?*const anyopaque = .{
+    @ptrFromInt(8), null, null, &inertSlot, &inertSlot, &inertSlot, &inertSlot,
+    &inertSlot, &inertSlot, &inertSlot, &inertSlot, &inertSlot, &inertSlot,
+    &inertSlot, &inertSlot, &inertSlot,
+};
+
+pub var ctype_vtable: [16]?*const anyopaque = .{
+    @ptrFromInt(0), null, null, &inertSlot, &inertSlot, &inertSlot, &inertSlot,
+    &inertSlot, &inertSlot, &inertSlot, &ctype_widen, &inertSlot, &inertSlot,
+    &inertSlot, &inertSlot, &inertSlot,
+};
+
+pub var sb_vtable: [20]?*const anyopaque = .{
+    @ptrFromInt(0), null, null, &inertSlot, &inertSlot, &inertSlot, &inertSlot,
+    &inertSlot, &inertSlot, &sb_sync, &inertSlot, &inertSlot, &inertSlot,
+    &inertSlot, &inertSlot, &sb_xsputn, &sb_overflow, &inertSlot, &inertSlot, &inertSlot,
+};
+
+pub var cout_sb: [128]u8 align(16) = [_]u8{0} ** 128;
+pub var cerr_sb: [128]u8 align(16) = [_]u8{0} ** 128;
+
+fn initOneStream(obj: []u8, sb: []u8) void {
+    @memset(obj, 0);
+    @memset(sb, 0);
+    @as(*usize, @ptrCast(@alignCast(obj.ptr))).* = @intFromPtr(&ostream_vtable[3]);
+    @as(*usize, @ptrCast(@alignCast(sb.ptr))).* = @intFromPtr(&sb_vtable[3]);
+    const base = @intFromPtr(obj.ptr);
+    // ios at +8: rdstate=0 (good), rdbuf at ios+0x28, fill at ios+0x90.
+    @as(*usize, @ptrFromInt(base + 8 + 0x28)).* = @intFromPtr(sb.ptr);
+    @as(*i32, @ptrFromInt(base + 8 + 0x90)).* = ' ';
+    @as(*usize, @ptrFromInt(base + 8 + 0x88)).* = 0; // tie
+}
+
+pub fn initStdStreams() void {
+    initOneStream(cout_storage[0..], cout_sb[0..]);
+    initOneStream(cerr_storage[0..], cerr_sb[0..]);
+    @as(*usize, @ptrCast(@alignCast(&facet_dummy))).* = @intFromPtr(&ctype_vtable[3]);
+}
+
+/// Read the streambuf of an ostream object using the vbase offset at vptr[-3].
+pub fn ostreamBuf(self: ?*anyopaque) ?*anyopaque {
+    const p = self orelse return null;
+    const vptr = @as(*const usize, @ptrCast(@alignCast(p))).*;
+    if (vptr == 0) return null;
+    const off = @as(*const isize, @ptrFromInt(vptr - 24)).*;
+    const ios = @as(usize, @intFromPtr(p)) +% @as(usize, @bitCast(off));
+    return @as(*?*anyopaque, @ptrFromInt(ios + 0x28)).*;
+}
+
+pub fn shim_string_grow_by(self: *LibcxxString, old_cap: usize, delta_cap: usize, old_size: usize, n_copy: usize, n_del: usize, n_add: usize) callconv(.c) void {
+    const old = std.heap.c_allocator.dupe(u8, self.slice()) catch abort();
+    defer std.heap.c_allocator.free(old);
+    const new_cap = @max(old_cap + delta_cap, 2 * old_cap) + 1;
+    const buf = std.heap.c_allocator.alloc(u8, new_cap + 1) catch abort();
+    defer std.heap.c_allocator.free(buf);
+    const safe_copy = @min(n_copy, old.len);
+    @memcpy(buf[0..safe_copy], old[0..safe_copy]);
+    const tail_start = @min(safe_copy + n_del, old.len);
+    const sec = old[tail_start..];
+    if (sec.len > 0) @memcpy(buf[safe_copy + n_add .. safe_copy + n_add + sec.len], sec);
+    const new_size = safe_copy + n_add + sec.len;
+    buf[new_size] = 0;
+    const fresh_buf = std.heap.c_allocator.dupe(u8, buf[0..new_size]) catch abort();
+    if (self.isLong()) {
+        if (self.long.data) |p| free(@ptrCast(p));
+    }
+    self.long = .{ .cap_flag = (new_cap | 1), .size = new_size, .data = fresh_buf.ptr };
+    _ = old_size;
+}
+
+pub fn shim_string_insert_iter(self: *LibcxxString, pos: ?[*]const u8, c: u8) callconv(.c) ?[*]const u8 {
+    const s = self.slice();
+    const base = @intFromPtr(s.ptr);
+    const at: usize = if (pos) |p| @intFromPtr(p) -% base else s.len;
+    const idx = @min(at, s.len);
+    _ = shim_string_insert(self, idx, @as([*]const u8, @ptrCast(&c)), 1);
+    return self.slice().ptr + idx;
+}
+
+pub fn shim_istream_read(self: ?*anyopaque, _: ?[*]u8, _: i64) callconv(.c) ?*anyopaque {
+    if (ostreamBuf(self)) |_| {}
+    // No filebuf data path: mark badbit (1) so callers see the failure.
+    const p = self orelse return self;
+    const vptr = @as(*const usize, @ptrCast(@alignCast(p))).*;
+    if (vptr != 0) {
+        const off = @as(*const isize, @ptrFromInt(vptr - 24)).*;
+        const ios = @as(usize, @intFromPtr(p)) +% @as(usize, @bitCast(off));
+        const rs: *i32 = @ptrFromInt(ios + 0x20);
+        rs.* |= 1;
+    }
+    return self;
+}
+
+pub fn shim_next_prime(n: usize) callconv(.c) usize {
+    if (n <= 2) return 2;
+    var candidate: usize = n | 1;
+    while (true) : (candidate += 2) {
+        var d: usize = 3;
+        var prime = true;
+        while (d * d <= candidate) : (d += 2) {
+            if (candidate % d == 0) {
+                prime = false;
+                break;
+            }
+        }
+        if (prime) return candidate;
+    }
+}
+
+pub fn shim_exception_ptr_dtor(_: ?*anyopaque) callconv(.c) void {}
+
+extern "c" fn pthread_detach(thread: usize) c_int;
+
+pub fn shim_thread_detach(self: ?*anyopaque) callconv(.c) void {
+    const p = self orelse return;
+    const t: *usize = @ptrCast(@alignCast(p));
+    _ = pthread_detach(t.*);
+    t.* = 0;
+}
+
+pub fn shim_shared_count_dtor(self: ?*anyopaque) callconv(.c) void {
+    const p = self orelse return;
+    const owners: *isize = @ptrFromInt(@intFromPtr(p) + 8);
+    if (owners.* > 0) owners.* -= 1;
+    // Reaching zero would call the virtual __on_zero_shared; we leak instead of
+    // guessing the slot.
+}
+
+pub var cin_storage: [192]u8 align(16) = [_]u8{0} ** 192;
+
+pub fn shim_future_ctor(self: ?*anyopaque, state: ?*anyopaque) callconv(.c) void {
+    const p = self orelse return;
+    @as(*?*anyopaque, @ptrCast(@alignCast(p))).* = state;
+}
+
+pub fn shim_current_exception() callconv(.c) ?*anyopaque {
+    return null;
+}
+pub fn shim_rethrow_exception(_: ?*anyopaque) callconv(.c) noreturn {
+    abort();
+}
+
+pub var inert_typeinfo: [16]u8 align(8) = [_]u8{0} ** 16;

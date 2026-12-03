@@ -179,3 +179,15 @@ pub fn writeRunEvidence(
         writeFile(evidence_dir, "verdict.md", verdict);
     }
 }
+
+/// Minimal verdict for a target that terminates from inside its own code path
+/// (`exit`/`_exit` shims): control never returns to the runner, so the full
+/// evidence writer above is skipped. Writes only `verdict.md`.
+pub fn writeExitVerdict(evidence_dir: []const u8, target_path: []const u8, status: c_int) void {
+    var buf: [512]u8 = undefined;
+    const verdict = std.fmt.bufPrint(&buf,
+        "# WINS-MachO Run Verdict\n\n- Target: `{s}`\n- Exit code: `{d}`\n- Terminated via: `exit()` shim (target did not return from entry)\n",
+        .{ target_path, status },
+    ) catch return;
+    writeFile(evidence_dir, "verdict.md", verdict);
+}

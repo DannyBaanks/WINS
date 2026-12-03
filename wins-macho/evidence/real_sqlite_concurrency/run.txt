@@ -1,0 +1,11 @@
+# multi-process SQLite WAL (raw)
+# date: 2026-12-02T04:57:48-06:00
+# target: 4fe9e9b3b69e4b5dad1a70777a21f426d64c3db00b96e5d678ddc656949b29cf sqlite/3.46.0/bin/sqlite3
+# two independent loader processes, 50 BEGIN IMMEDIATE each, busy_timeout=5000
+
+writer stderr lines: A=0 B=0
+
+SELECT who,count(*),sum(v) FROM t GROUP BY who; PRAGMA integrity_check;
+A|50|1275
+B|50|1275
+ok

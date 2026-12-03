@@ -1,0 +1,8 @@
+# Rust std under WINS-MachO (raw)
+# date: 2026-12-02T05:10:57-06:00
+# built with: rustc 1.98.1 --target x86_64-apple-darwin -C linker=<zig cc wrapper>
+# program: static OnceLock<HashMap<&str,i32>> + get_or_init + get
+
+$ wins_macho t
+len=2
+a=Some(1)

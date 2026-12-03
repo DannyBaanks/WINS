@@ -1,0 +1,31 @@
+# nghttp2 tools under WINS-MachO: libc++ iostream pass (raw)
+# date: 2026-12-02T14:31:16-06:00
+# nghttp sha256: 917181b0d769e47c9baed2163f11b03dcc9d0cf7153a03e604c1ed2eef925cfd
+# nghttpd sha256: b779cab0fcf013fb98ab113f89f2191666466df1dfa1dd48b2202a33c55bf5fe
+# nghttpx sha256: 50b127e0a23b1d2b0a2f59af9a6e65d58d9d933d7852bd3159d9088e5fb8a1fa
+# h2load sha256: b9fd144d891cf12705bede47bdc7502a418c781164b5575605905ecf53991ce8
+
+## --version
+nghttp   nghttp nghttp2/1.65.0
+nghttpd  nghttpd nghttp2/1.65.0
+nghttpx  nghttpx nghttp2/1.65.0
+h2load   h2load nghttp2/1.65.0
+
+## nghttp --help (real cout output)
+Usage: nghttp [OPTIONS]... <URI>...
+HTTP/2 client
+
+  <URI>       Specify URI to access.
+Options:
+  -v, --verbose
+
+## ABI facts used
+# std::ostream: vptr@0, std::ios (virtual base)@8; vtab[-3]=8
+# std::ofstream: vptr@0, basic_filebuf@8, basic_ios@0x1A0; vtab[0]=0x1A0, ios address point at +0x40
+# (from zig c++ -target x86_64-macos -fdump-record-layouts; fstream:1343 codegen)
+# basic_streambuf xsputn = vtab+0x60, overflow = vtab+0x68; ios_base rdbuf=+0x28, fill=+0x90
+# sentry.__ok_ lives at sentry+0
+
+
+## corpus
+=== WINS-MACHO CORPUS AUDIT (91 Mach-O binaries: 57 exec, 85 ready) ===

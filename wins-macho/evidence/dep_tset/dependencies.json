@@ -1,0 +1,5 @@
+[
+  {"requested": "@@HOMEBREW_CELLAR@@/ncurses/6.5/lib/libncursesw.6.dylib", "resolved": "zig-out/real-corpus/lib/libncursesw.6.dylib", "kind": "LOCAL_MACHO"},
+  {"requested": "/usr/lib/libSystem.B.dylib", "resolved": "darwin-shim://libSystem.B.dylib", "kind": "DARWIN_SHIM"},
+  {"requested": "/usr/lib/libSystem.B.dylib", "resolved": "darwin-shim://libSystem.B.dylib", "kind": "DARWIN_SHIM"}
+]
