@@ -1,13 +1,26 @@
-# gh 2.53.0 (Go + cgo) under WINS-MachO (raw)
-# date: 2026-12-02T18:42:34-06:00
+# gh 2.53.0 (Go + cgo) beyond --version (raw)
+# date: 2026-12-02T18:58:36-06:00
 # gh sha256: 9ee8fe3ef73d541b9b00a054f8b019bd359594f3954da2f124d7a27387b7bcd1
 
-## plain run (async preemption on)
-gh version 2.53.0 (2024-07-17)
-https://github.com/cli/cli/releases/tag/v2.53.0
-exit=0
+## --help
+Work seamlessly with GitHub from the command line.
 
-## fixes that made SIGURG safe
-# signal bridge: Darwin siginfo/ucontext layouts + Darwin signal numbers
-# sigaltstack: Darwin SS_DISABLE=4 <-> Linux 2, so gsignal altstack installs
-# before: 'handler not on signal stack', g.m=0xffffffff in runtime.sighandler
+USAGE
+  gh <command> <subcommand> [flags]
+
+## auth status (reads ~/.config/gh/hosts.yml)
+github.com
+  X Failed to log in to github.com account DannyBaanks (~/.config/gh/hosts.yml)
+  - Active account: true
+  - The token in ~/.config/gh/hosts.yml is invalid.
+  - To re-authenticate, run: gh auth login -h github.com
+
+## completion
+# bash completion V2 for gh                                   -*- shell-script -*-
+
+
+## api (HTTPS): Go/darwin verifies via SecTrust, not a PEM store
+Get "https://api.github.com/zen": tls: failed to verify certificate: invalid leaf certificate
+
+## earlier fixes
+# signal bridge + sigaltstack flags: async preemption (SIGURG) works, no GODEBUG

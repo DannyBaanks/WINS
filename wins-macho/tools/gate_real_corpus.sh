@@ -495,6 +495,16 @@ if [ -x "$GH" ]; then
         *"gh version 2.53.0"*) ok "gh --version: $(echo "$out" | head -1)" ;;
         *)                     bad "gh --version: $out" ;;
     esac
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$GH" --help)"
+    case "$out" in
+        *"Work seamlessly with GitHub"*) ok "gh --help renders" ;;
+        *)                               bad "gh --help: $out" ;;
+    esac
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$GH" completion -s bash | head -5)"
+    case "$out" in
+        *"__gh_debug"*) ok "gh completion -s bash" ;;
+        *)              bad "gh completion: $out" ;;
+    esac
 fi
 
 # 25. --env K=V: guest envp and getenv see the override.
