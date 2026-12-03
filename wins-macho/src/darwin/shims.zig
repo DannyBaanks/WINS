@@ -1253,6 +1253,7 @@ const GuestThreadCtx = struct {
 fn guestThreadTrampoline(raw: ?*anyopaque) callconv(.c) ?*anyopaque {
     const ctx: *GuestThreadCtx = @ptrCast(@alignCast(raw.?));
     // Each pthread needs its own Darwin %gs TLS base; Linux leaves GS at 0.
+    @memset(ctx.tls[0..], 0);
     _ = std.os.linux.syscall2(.arch_prctl, 0x1001, @intFromPtr(&ctx.tls));
     if (std.c.getenv("WINS_MACHO_THREAD_LOG") != null) {
         var old: std.os.linux.sigset_t = undefined;
@@ -4260,6 +4261,127 @@ const DarwinSigaction = extern struct {
     sa_flags: c_int,
 };
 
+const c_uctx = @cImport({
+    @cInclude("ucontext.h");
+});
+
+const DarwinRegs64 = extern struct {
+    rax: u64, rbx: u64, rcx: u64, rdx: u64, rdi: u64, rsi: u64, rbp: u64, rsp: u64,
+    r8: u64, r9: u64, r10: u64, r11: u64, r12: u64, r13: u64, r14: u64, r15: u64,
+    rip: u64, rflags: u64, cs: u64, fs: u64, gs: u64,
+};
+const DarwinExceptionState64 = extern struct { trapno: u16, cpu: u16, err: u32, faultvaddr: u64 };
+const DarwinUContext = extern struct {
+    uc_onstack: i32,
+    uc_sigmask: u32,
+    uc_stack: DarwinStackT,
+    uc_link: ?*DarwinUContext,
+    uc_mcsize: u64,
+    uc_mcontext: ?*anyopaque,
+};
+const DarwinSiginfo = extern struct {
+    si_signo: i32, si_errno: i32, si_code: i32, si_pid: i32, si_uid: u32, si_status: i32,
+    si_addr: u64, si_value: [8]u8, si_band: i64, pad: [7]u64,
+};
+
+const GuestSigAction = struct { darwin_sig: c_int, handler: usize, flags: c_int, siginfo: bool };
+var guest_sig_actions: [65]?GuestSigAction = .{null} ** 65;
+
+fn linuxToDarwinSignal(lx: c_int) c_int {
+    return switch (lx) {
+        7 => 10, 31 => 12, 23 => 16, 19 => 17, 20 => 18, 18 => 19, 17 => 20, 29 => 23,
+        24 => 24, 25 => 25, 26 => 26, 27 => 27, 28 => 28, 10 => 30, 12 => 31, else => lx,
+    };
+}
+
+/// Kernel entry point for every guest handler: translate siginfo/ucontext to the
+/// Darwin layouts the guest compiled against, call it, copy the registers back.
+fn guestSigTrampoline(lsig: c_int, info: ?*const anyopaque, uctx: ?*anyopaque) callconv(.c) void {
+    const idx: usize = @intCast(lsig);
+    const act = guest_sig_actions[idx] orelse return;
+    const d_sig = act.darwin_sig;
+
+    var si: DarwinSiginfo = std.mem.zeroes(DarwinSiginfo);
+    si.si_signo = d_sig;
+    var fault_addr: u64 = 0;
+    if (info) |ip| {
+        const raw: [*]const u8 = @ptrCast(ip);
+        const code = std.mem.readInt(i32, raw[8..12], .little);
+        si.si_code = code;
+        if (code <= 0) {
+            si.si_pid = std.mem.readInt(i32, raw[16..20], .little);
+            si.si_uid = std.mem.readInt(u32, raw[20..24], .little);
+        } else {
+            const addr = std.mem.readInt(u64, raw[16..24], .little);
+            si.si_addr = addr;
+            fault_addr = addr;
+        }
+    }
+
+    var mc: [768]u8 align(16) = .{0} ** 768;
+    const es: *DarwinExceptionState64 = @ptrCast(&mc[0]);
+    es.faultvaddr = fault_addr;
+    const regs: *DarwinRegs64 = @ptrCast(@alignCast(&mc[16]));
+    var uc: DarwinUContext = std.mem.zeroes(DarwinUContext);
+
+    if (uctx) |up| {
+        const uc_lx: *c_uctx.ucontext_t = @ptrCast(@alignCast(up));
+        const g = &uc_lx.uc_mcontext.gregs;
+        regs.rax = @bitCast(g[13]);
+        regs.rbx = @bitCast(g[11]);
+        regs.rcx = @bitCast(g[14]);
+        regs.rdx = @bitCast(g[12]);
+        regs.rdi = @bitCast(g[8]);
+        regs.rsi = @bitCast(g[9]);
+        regs.rbp = @bitCast(g[10]);
+        regs.rsp = @bitCast(g[15]);
+        regs.r8 = @bitCast(g[0]);
+        regs.r9 = @bitCast(g[1]);
+        regs.r10 = @bitCast(g[2]);
+        regs.r11 = @bitCast(g[3]);
+        regs.r12 = @bitCast(g[4]);
+        regs.r13 = @bitCast(g[5]);
+        regs.r14 = @bitCast(g[6]);
+        regs.r15 = @bitCast(g[7]);
+        regs.rip = @bitCast(g[16]);
+        regs.rflags = @bitCast(g[17]);
+        uc.uc_sigmask = 0;
+    }
+    uc.uc_mcsize = mc.len;
+    uc.uc_mcontext = &mc;
+
+    if (act.siginfo) {
+        const f: *const fn (c_int, *DarwinSiginfo, *DarwinUContext) callconv(.c) void = @ptrFromInt(act.handler);
+        f(d_sig, &si, &uc);
+    } else {
+        const f: *const fn (c_int) callconv(.c) void = @ptrFromInt(act.handler);
+        f(d_sig);
+    }
+
+    if (uctx) |up| {
+        const uc_lx: *c_uctx.ucontext_t = @ptrCast(@alignCast(up));
+        const g = &uc_lx.uc_mcontext.gregs;
+        g[13] = @bitCast(regs.rax);
+        g[11] = @bitCast(regs.rbx);
+        g[14] = @bitCast(regs.rcx);
+        g[12] = @bitCast(regs.rdx);
+        g[8] = @bitCast(regs.rdi);
+        g[9] = @bitCast(regs.rsi);
+        g[10] = @bitCast(regs.rbp);
+        g[15] = @bitCast(regs.rsp);
+        g[0] = @bitCast(regs.r8);
+        g[1] = @bitCast(regs.r9);
+        g[2] = @bitCast(regs.r10);
+        g[3] = @bitCast(regs.r11);
+        g[4] = @bitCast(regs.r12);
+        g[5] = @bitCast(regs.r13);
+        g[6] = @bitCast(regs.r14);
+        g[7] = @bitCast(regs.r15);
+        g[16] = @bitCast(regs.rip);
+        g[17] = @bitCast(regs.rflags);
+    }
+}
+
 fn shim_sigaction(darwin_sig: c_int, act: ?*const DarwinSigaction, oact: ?*DarwinSigaction) callconv(.c) c_int {
     record("_sigaction");
     // Diagnostic: keep the loader's crash report instead of the guest's handler
@@ -4293,8 +4415,23 @@ fn shim_sigaction(darwin_sig: c_int, act: ?*const DarwinSigaction, oact: ?*Darwi
         if ((a.sa_flags & 0x0004) != 0) flags |= 0x80000000; // SA_RESETHAND
         if ((a.sa_flags & 0x0010) != 0) flags |= 0x40000000; // SA_NODEFER
         if ((a.sa_flags & 0x0040) != 0) flags |= 0x00000004; // SA_SIGINFO
+        var handler: usize = a.handler;
+        if (a.handler > 1) {
+            // Guest handler: route through the translation trampoline.
+            guest_sig_actions[@intCast(lx_sig)] = .{
+                .darwin_sig = darwin_sig,
+                .handler = a.handler,
+                .flags = a.sa_flags,
+                .siginfo = (a.sa_flags & 0x0040) != 0,
+            };
+            handler = @intFromPtr(&guestSigTrampoline);
+            flags |= 0x00000004; // the trampoline needs the ucontext
+            flags |= 0x08000000; // and runs on the altstack when present
+        } else {
+            guest_sig_actions[@intCast(lx_sig)] = null;
+        }
         lx_act = .{
-            .handler = .{ .handler = @ptrFromInt(a.handler) },
+            .handler = .{ .handler = @ptrFromInt(handler) },
             .mask = darwinSigsetToLinux(a.sa_mask),
             .flags = flags,
         };
@@ -4308,6 +4445,10 @@ fn shim_sigaction(darwin_sig: c_int, act: ?*const DarwinSigaction, oact: ?*Darwi
         return -1;
     }
     if (oact) |oa| {
+        if (guest_sig_actions[@intCast(lx_sig)]) |ga| {
+            oa.* = .{ .handler = ga.handler, .sa_mask = 0, .sa_flags = ga.flags };
+            return 0;
+        }
         var dflags: c_int = 0;
         if ((lx_oact.flags & 0x08000000) != 0) dflags |= 0x0001;
         if ((lx_oact.flags & 0x10000000) != 0) dflags |= 0x0002;
@@ -4370,9 +4511,13 @@ fn shim_sigaltstack(ss: ?*const DarwinStackT, oss: ?*DarwinStackT) callconv(.c) 
     var lx_ss: LinuxStackT = undefined;
     var lx_oss: LinuxStackT = undefined;
     const lx_ss_ptr: ?*const LinuxStackT = if (ss) |s| blk: {
+        // Darwin: SS_ONSTACK=1, SS_DISABLE=4; Linux: 1 and 2.
+        var dflags: c_int = 0;
+        if ((s.ss_flags & 1) != 0) dflags |= 1;
+        if ((s.ss_flags & 4) != 0) dflags |= 2;
         lx_ss = .{
             .ss_sp = s.ss_sp,
-            .ss_flags = s.ss_flags,
+            .ss_flags = dflags,
             .ss_size = s.ss_size,
         };
         break :blk &lx_ss;
@@ -4383,10 +4528,13 @@ fn shim_sigaltstack(ss: ?*const DarwinStackT, oss: ?*DarwinStackT) callconv(.c) 
     }
     if (rc != 0) return -1;
     if (oss) |o| {
+        var dflags: c_int = 0;
+        if ((lx_oss.ss_flags & 1) != 0) dflags |= 1;
+        if ((lx_oss.ss_flags & 2) != 0) dflags |= 4;
         o.* = .{
             .ss_sp = lx_oss.ss_sp,
             .ss_size = lx_oss.ss_size,
-            .ss_flags = lx_oss.ss_flags,
+            .ss_flags = dflags,
         };
     }
     return 0;

@@ -316,8 +316,8 @@ func main() {
 	fmt.Printf("go file=%s http=%s\n", string(b), body)
 }
 GEOF
-    if ( cd "$GD" && GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -o gprog main.go ) 2>/dev/null; then
-        out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$GD/gprog" 2>/dev/null)"
+    if ( cd "$GD" && timeout 120 env GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -o gprog main.go ) 2>/dev/null; then
+        out="$(timeout 30 "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$GD/gprog" 2>/dev/null)"
         [ "$out" = "go file=hola http=pong" ] && ok "go: goroutines+file+net/http=$out" || bad "go runtime: $out"
     else
         echo "SKIP  go (build failed)"
@@ -487,17 +487,27 @@ SEOF
     fi
 fi
 
-# 24. gh (Go + cgo): runs with async preemption disabled.
+# 24. gh (Go + cgo): async preemption works through the signal bridge.
 GH="$CORPUS/gh/2.53.0/bin/gh"
 if [ -x "$GH" ]; then
-    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" --env GODEBUG=asyncpreemptoff=1 "$GH" --version)"
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$GH" --version)"
     case "$out" in
         *"gh version 2.53.0"*) ok "gh --version: $(echo "$out" | head -1)" ;;
         *)                     bad "gh --version: $out" ;;
     esac
 fi
 
-# 25. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
+# 25. --env K=V: guest envp and getenv see the override.
+ENVSUBST="$CORPUS/gettext/0.22.5/bin/envsubst"
+if [ -x "$ENVSUBST" ]; then
+    out="$(printf 'x=$FOO\n' | "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" --env FOO=bar "$ENVSUBST")"
+    case "$out" in
+        "x=bar") ok "--env FOO=bar reaches getenv" ;;
+        *)       bad "--env: $out" ;;
+    esac
+fi
+
+# 26. Differential fuzz: seeded SQL must match the oracle bit-for-bit.
 if [ -n "$ORACLE" ]; then
     line="$(./zig-out/bin/wins_macho_diff --loader ./zig-out/bin/wins_macho --macho "$SQLITE3" \
         --oracle "$ORACLE" --mode sql --iterations 100 --seed 20261201 :memory: 2>&1 | tail -1)"
