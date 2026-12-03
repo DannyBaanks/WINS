@@ -316,6 +316,7 @@ func main() {
 	fmt.Printf("go file=%s http=%s\n", string(b), body)
 }
 GEOF
+    echo "INFO  go toolchain: $(go version 2>/dev/null)"
     build_out="$( cd "$GD" && timeout 120 env GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -o gprog main.go 2>&1 )"
     if [ $? -eq 0 ]; then
         set +e
@@ -326,6 +327,9 @@ GEOF
             ok "go: goroutines+file+net/http=$out"
         else
             bad "go runtime rc=$go_rc: $(echo "$out" | head -3 | tr '\n' ' ')"
+            # One-shot diagnosis: every import the freshly built binary misses.
+            ./zig-out/bin/wins_macho_corpus --lib-dir "$CORPUS/lib" --top 10 "$GD/gprog" 2>&1 |
+                sed -n '/PARETO/,$p' | head -12 | sed 's/^/      /'
         fi
     else
         echo "SKIP  go (build failed): $(echo "$build_out" | tail -2 | tr '\n' ' ')"

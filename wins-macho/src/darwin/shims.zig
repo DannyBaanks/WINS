@@ -6548,6 +6548,7 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_execvp", .linux_equiv = "libc:execvp(guest Mach-O re-exec)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_execvp) },
         .{ .darwin_symbol = "_openat", .linux_equiv = "libc:openat(mapped)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_openat) },
         .{ .darwin_symbol = "_fstatat$INODE64", .linux_equiv = "linux:fstatat->DarwinStat64", .status = .REIMPLEMENTED, .address = @intFromPtr(&fs_shim.shim_fstatat) },
+        .{ .darwin_symbol = "_fstatat64", .linux_equiv = "linux:fstatat->DarwinStat64", .status = .REIMPLEMENTED, .address = @intFromPtr(&fs_shim.shim_fstatat) },
         .{ .darwin_symbol = "_fdopendir$INODE64", .linux_equiv = "libc:fdopendir", .status = .THIN_SHIM, .address = @intFromPtr(&fs_shim.shim_fdopendir) },
         .{ .darwin_symbol = "_readlinkat", .linux_equiv = "libc:readlinkat(mapped)", .status = .THIN_SHIM, .address = @intFromPtr(&fs_shim.shim_readlinkat) },
         .{ .darwin_symbol = "_mkstemp", .linux_equiv = "libc:mkstemp", .status = .NATIVE_MAPPING, .address = @intFromPtr(&mkstemp) },
