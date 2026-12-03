@@ -13,6 +13,8 @@ const termios_shim = @import("termios.zig");
 const cf = @import("corefoundation.zig");
 const rwlock_shim = @import("rwlock.zig");
 const sectrust = @import("sectrust.zig");
+const errno = @import("errno_store.zig");
+pub const linuxErrnoToDarwin = errno.linuxErrnoToDarwin;
 const mounts_shim = @import("mounts.zig");
 const sock = @import("socket.zig");
 const kq = @import("kqueue.zig");
@@ -1020,6 +1022,9 @@ fn noteWatch(sym: []const u8) void {
 }
 
 fn record(sym: []const u8) void {
+    // Go 1.26 reads *__error() directly after every libc call; a fresh call
+    // must look like success until its own failure is recorded.
+    errno.begin();
     noteWatch(sym);
     stats.noteShim();
     if (shim_log_enabled) std.debug.print("[shim] {s}\n", .{sym});
@@ -1030,17 +1035,111 @@ fn record(sym: []const u8) void {
 
 fn shim_write(fd: c_int, buf: ?*const anyopaque, count: usize) callconv(.c) isize {
     record("_write");
-    return write(fd, buf, count);
+    const rc = write(fd, buf, count);
+    errno.note(rc);
+    return rc;
 }
 
 fn shim_read(fd: c_int, buf: ?*anyopaque, count: usize) callconv(.c) isize {
     record("_read");
-    return read(fd, buf, count);
+    const rc = read(fd, buf, count);
+    if (rc < 0 and std.c.getenv("WINS_MACHO_ERRNO_LOG") != null) std.debug.print("[read] fd={d} n={d} errno={d}\n", .{ fd, rc, __errno_location().* });
+    errno.note(rc);
+    return rc;
 }
 
+fn shim_dup(oldfd: c_int) callconv(.c) c_int {
+    record("_dup");
+    const rc = dup(oldfd);
+    errno.note(rc);
+    return rc;
+}
+fn shim_dup2(oldfd: c_int, newfd: c_int) callconv(.c) c_int {
+    record("_dup2");
+    const rc = dup2(oldfd, newfd);
+    errno.note(rc);
+    return rc;
+}
+fn shim_chmod(path: [*:0]const u8, mode: u32) callconv(.c) c_int {
+    record("_chmod");
+    const rc = chmod(path, mode);
+    errno.note(rc);
+    return rc;
+}
+fn shim_rmdir(path: [*:0]const u8) callconv(.c) c_int {
+    record("_rmdir");
+    const rc = rmdir(path);
+    errno.note(rc);
+    return rc;
+}
+fn shim_unlink(path: [*:0]const u8) callconv(.c) c_int {
+    record("_unlink");
+    const rc = unlink(path);
+    errno.note(rc);
+    return rc;
+}
+fn shim_lseek(fd: c_int, offset: i64, whence: c_int) callconv(.c) i64 {
+    record("_lseek");
+    const rc = lseek(fd, offset, whence);
+    errno.note(rc);
+    return rc;
+}
+fn shim_getcwd(buf: [*]u8, size: usize) callconv(.c) ?[*:0]u8 {
+    record("_getcwd");
+    const p = getcwd(buf, size);
+    if (p == null) errno.note(-1);
+    return @ptrCast(p);
+}
+fn shim_getrlimit(resource: c_int, rlim: *anyopaque) callconv(.c) c_int {
+    record("_getrlimit");
+    const rc = getrlimit(resource, rlim);
+    errno.note(rc);
+    return rc;
+}
+fn shim_setrlimit(resource: c_int, rlim: *const anyopaque) callconv(.c) c_int {
+    record("_setrlimit");
+    const rc = setrlimit(resource, rlim);
+    errno.note(rc);
+    return rc;
+}
+fn shim_listen(fd: c_int, backlog: c_int) callconv(.c) c_int {
+    record("_listen");
+    const rc = listen(fd, backlog);
+    errno.note(rc);
+    return rc;
+}
+fn shim_shutdown(fd: c_int, how: c_int) callconv(.c) c_int {
+    record("_shutdown");
+    const rc = shutdown(fd, how);
+    errno.note(rc);
+    return rc;
+}
+fn shim_usleep(usec: u32) callconv(.c) c_int {
+    record("_usleep");
+    const rc = usleep(usec);
+    errno.note(rc);
+    return rc;
+}
+fn shim_gai_strerror(code: c_int) callconv(.c) [*:0]const u8 {
+    record("_gai_strerror");
+    return gai_strerror(code);
+}
+fn shim_pthread_self() callconv(.c) usize {
+    record("_pthread_self");
+    return pthread_self();
+}
+fn shim_pthread_attr_init(attr: *anyopaque) callconv(.c) c_int {
+    record("_pthread_attr_init");
+    return pthread_attr_init(attr);
+}
+fn shim_pthread_attr_getstacksize(attr: *anyopaque, out: *usize) callconv(.c) c_int {
+    record("_pthread_attr_getstacksize");
+    return pthread_attr_getstacksize(attr, out);
+}
 fn shim_close(fd: c_int) callconv(.c) c_int {
     record("_close");
     const rc = close(fd);
+    errno.note(rc);
     kq.noteClosed(fd);
     return rc;
 }
@@ -1175,6 +1274,7 @@ fn shim_unsetenv(name: [*:0]const u8) callconv(.c) c_int {
     const n = std.mem.span(name);
     if (n.len == 0 or std.mem.indexOfScalar(u8, n, '=') != null) {
         __errno_location().* = 22;
+        errno.note(-1);
         return -1;
     }
     envLock();
@@ -1272,48 +1372,13 @@ fn shim_abort() callconv(.c) noreturn {
     abort();
 }
 
-threadlocal var darwin_errno_store: c_int = 0;
 
-pub fn linuxErrnoToDarwin(le: c_int) c_int {
-    return switch (le) {
-        11 => 35, // EAGAIN/EWOULDBLOCK
-        35 => 11, // EDEADLK
-        36 => 63, // ENAMETOOLONG
-        39 => 66, // ENOTEMPTY
-        40 => 62, // ELOOP
-        42 => 91, // ENOMSG
-        43 => 90, // EIDRM
-        47 => 47, // EAFNOSUPPORT (same)
-        48 => 48, // EADDRINUSE (same)
-        49 => 49, // EADDRNOTAVAIL (same)
-        50 => 50, // ENETDOWN (same)
-        51 => 51, // ENETUNREACH (same)
-        53 => 53, // ECONNABORTED (same)
-        54 => 54, // ECONNRESET (same)
-        56 => 56, // EISCONN (same)
-        57 => 57, // ENOTCONN (same)
-        60 => 60, // ETIMEDOUT (same)
-        61 => 61, // ECONNREFUSED (same)
-        62 => 60, // ETIME (linux 62)
-        63 => 61, // ENOSR? (rare)
-        65 => 65, // EHOSTUNREACH (same)
-        97 => 47, // EAFNOSUPPORT is 47 on Darwin
-        98 => 48, // EADDRINUSE
-        99 => 49, // EADDRNOTAVAIL
-        101 => 51, // ENETUNREACH
-        103 => 56, // EISCONN? linux ECONNABORTED=103
-        104 => 54, // ECONNRESET
-        107 => 57, // ENOTCONN
-        110 => 60, // ETIMEDOUT
-        111 => 61, // ECONNREFUSED
-        113 => 65, // EHOSTUNREACH
-        114 => 37, // EALREADY
-        115 => 36, // EINPROGRESS
-        else => le,
-    };
-}
 
 fn shim_darwin_error() callconv(.c) *c_int {
+    // record() clears the slot for the direct readers Go 1.26 introduced; a
+    // C guest may read errno several times after one failure, so keep the last
+    // translated value when glibc's errno was already consumed.
+    const saved = errno.store;
     record("___error");
     // Darwin and Linux errno numbers differ (EINPROGRESS 36 vs 115, ...).
     // Copy-and-clear: the guest reads the translated value from our TLS slot and
@@ -1321,10 +1386,16 @@ fn shim_darwin_error() callconv(.c) *c_int {
     // stale code (curl's "port is not a decimal number" came from exactly that).
     const glibc_errno = __errno_location();
     if (glibc_errno.* != 0) {
-        darwin_errno_store = linuxErrnoToDarwin(glibc_errno.*);
+        errno.store = linuxErrnoToDarwin(glibc_errno.*);
+        if (std.c.getenv("WINS_MACHO_ERRNO_LOG") != null) std.debug.print("[errno] linux={d} darwin={d}\n", .{ glibc_errno.*, errno.store });
         glibc_errno.* = 0;
+    } else {
+        errno.store = saved;
+        if (std.c.getenv("WINS_MACHO_ERRNO_LOG") != null) {
+            std.debug.print("[errno] read with glibc errno 0, keep {d}\n", .{saved});
+        }
     }
-    return &darwin_errno_store;
+    return errno.ptr();
 }
 
 fn shim_stack_chk_fail() callconv(.c) noreturn {
@@ -1341,7 +1412,9 @@ fn shim_clock_gettime(darwin_clk_id: c_int, tp: *std.c.timespec) callconv(.c) c_
         4 => 4, // CLOCK_MONOTONIC_RAW
         else => darwin_clk_id,
     };
-    return clock_gettime(linux_clk, tp);
+    const rc = clock_gettime(linux_clk, tp);
+    errno.note(rc);
+    return rc;
 }
 
 // Darwin PTHREAD_CREATE_JOINABLE=1 / DETACHED=2; Linux 0 / 1.
@@ -2042,6 +2115,7 @@ fn shim_deny_privilege_change(_: u32) callconv(.c) c_int {
 fn shim_deny_setgroups(_: c_int, _: ?*const u32) callconv(.c) c_int {
     record("_setgroups");
     __errno_location().* = 1;
+    errno.note(-1);
     return -1;
 }
 
@@ -2257,31 +2331,48 @@ fn shim_fseeko(stream: *anyopaque, off: i64, whence: c_int) callconv(.c) c_int {
 
 fn shim_socket(domain: c_int, kind: c_int, proto: c_int) callconv(.c) c_int {
     record("_socket");
-    return socket(sock.linuxFamily(domain), kind, proto);
+    const rc = socket(sock.linuxFamily(domain), kind, proto);
+    errno.note(rc);
+    return rc;
 }
 
 fn shim_bind(fd: c_int, addr: ?*const anyopaque, len: u32) callconv(.c) c_int {
     record("_bind");
-    if (addr == null) return bind(fd, null, len);
-    const src: [*]const u8 = @ptrCast(addr.?);
-    const n = sock.toLinux(&sockaddr_scratch, src, len);
-    return bind(fd, &sockaddr_scratch, @intCast(n));
+    const rc = blk: {
+        if (addr == null) break :blk bind(fd, null, len);
+        const src: [*]const u8 = @ptrCast(addr.?);
+        const n = sock.toLinux(&sockaddr_scratch, src, len);
+        break :blk bind(fd, &sockaddr_scratch, @intCast(n));
+    };
+    errno.note(rc);
+    return rc;
 }
 
 fn shim_connect(fd: c_int, addr: ?*const anyopaque, len: u32) callconv(.c) c_int {
     record("_connect");
-    if (addr == null) return connect(fd, null, len);
-    const src: [*]const u8 = @ptrCast(addr.?);
-    const n = sock.toLinux(&sockaddr_scratch, src, len);
-    return connect(fd, &sockaddr_scratch, @intCast(n));
+    const rc = blk: {
+        if (addr == null) break :blk connect(fd, null, len);
+        const src: [*]const u8 = @ptrCast(addr.?);
+        const n = sock.toLinux(&sockaddr_scratch, src, len);
+        break :blk connect(fd, &sockaddr_scratch, @intCast(n));
+    };
+    errno.note(rc);
+    return rc;
 }
 
 fn shim_accept(fd: c_int, addr: ?*anyopaque, len: ?*u32) callconv(.c) c_int {
     record("_accept");
-    if (addr == null) return accept(fd, null, len);
+    if (addr == null) {
+        const rc0 = accept(fd, null, len);
+        errno.note(rc0);
+        return rc0;
+    }
     var lx_len: u32 = @sizeOf(sock.DarwinSockaddrIn6);
     const rc = accept(fd, &sockaddr_scratch, &lx_len);
-    if (rc < 0) return rc;
+    if (rc < 0) {
+        errno.note(rc);
+        return rc;
+    }
     if (len) |lp| {
         const n = sock.toDarwin(@ptrCast(addr.?), sockaddr_scratch[0..lx_len], lx_len);
         lp.* = @intCast(n);
@@ -2294,7 +2385,10 @@ fn shim_getsockname(fd: c_int, addr: ?*anyopaque, len: ?*u32) callconv(.c) c_int
     if (addr == null) return getsockname(fd, null, len);
     var lx_len: u32 = @sizeOf(sock.DarwinSockaddrIn6);
     const rc = getsockname(fd, &sockaddr_scratch, &lx_len);
-    if (rc < 0) return rc;
+    if (rc < 0) {
+        errno.note(rc);
+        return rc;
+    }
     if (len) |lp| {
         const n = sock.toDarwin(@ptrCast(addr.?), sockaddr_scratch[0..lx_len], lx_len);
         lp.* = @intCast(n);
@@ -2307,7 +2401,10 @@ fn shim_getpeername(fd: c_int, addr: ?*anyopaque, len: ?*u32) callconv(.c) c_int
     if (addr == null) return getpeername(fd, null, len);
     var lx_len: u32 = @sizeOf(sock.DarwinSockaddrIn6);
     const rc = getpeername(fd, &sockaddr_scratch, &lx_len);
-    if (rc < 0) return rc;
+    if (rc < 0) {
+        errno.note(rc);
+        return rc;
+    }
     if (len) |lp| {
         const n = sock.toDarwin(@ptrCast(addr.?), sockaddr_scratch[0..lx_len], lx_len);
         lp.* = @intCast(n);
@@ -2381,14 +2478,22 @@ fn shim_setsockopt(fd: c_int, level: c_int, name: c_int, val: ?*const anyopaque,
         darwinTcpOptToLinux(name) // IPPROTO_TCP
     else
         name;
-    return setsockopt(fd, lx_level, lx_name, val, len);
+    const rc = setsockopt(fd, lx_level, lx_name, val, len);
+    errno.note(rc);
+    return rc;
 }
 
 fn shim_getsockopt(fd: c_int, level: c_int, name: c_int, val: ?*anyopaque, len: ?*u32) callconv(.c) c_int {
     record("_getsockopt");
     const lx_level: c_int = if (level == 0xffff) 1 else level;
     const lx_name: c_int = if (level == 0xffff) darwinSockOptToLinux(name) else name;
-    return getsockopt(fd, lx_level, lx_name, val, len);
+    const rc = getsockopt(fd, lx_level, lx_name, val, len);
+    if (rc == 0 and lx_level == 1 and lx_name == 4 and val != null) { // SO_ERROR
+        const p: *c_int = @ptrCast(@alignCast(val.?));
+        p.* = linuxErrnoToDarwin(p.*);
+    }
+    errno.note(rc);
+    return rc;
 }
 
 // Darwin's pthread_{set,get}name_np act on the CURRENT thread (they have no
@@ -2432,6 +2537,7 @@ fn shim_sysctl(name: [*]c_int, namelen: c_uint, oldp: ?*anyopaque, oldlenp: ?*us
     if (namelen >= 2 and name[0] == 6) { // CTL_HW
         const out = oldp orelse {
             __errno_location().* = 22;
+            errno.note(-1);
             return -1;
         };
         switch (name[1]) {
@@ -2521,6 +2627,7 @@ fn shim_pthread_cond_timedwait_relative(cond: *anyopaque, mutex: *anyopaque, rel
 fn shim_res_fail() callconv(.c) c_int {
     record("_res_9_*");
     __errno_location().* = 38;
+    errno.note(-1);
     return -1;
 }
 fn shim_res_zero() callconv(.c) c_int {
@@ -2547,17 +2654,20 @@ fn shim_xpc_date_null() callconv(.c) ?*anyopaque {
 fn shim_fcopyfile(_: c_int, _: c_int, _: ?*anyopaque, _: u32) callconv(.c) c_int {
     record("_fcopyfile");
     __errno_location().* = 38;
+    errno.note(-1);
     return -1;
 }
 
 fn shim_ulock_wait2(_: u32, _: ?*anyopaque, _: u64, _: u64, _: u64) callconv(.c) c_int {
     record("___ulock_wait2");
     __errno_location().* = 38;
+    errno.note(-1);
     return -1;
 }
 fn shim_ulock_wake(_: u32, _: ?*anyopaque, _: u64) callconv(.c) c_int {
     record("___ulock_wake");
     __errno_location().* = 38;
+    errno.note(-1);
     return -1;
 }
 
@@ -2610,12 +2720,16 @@ fn shim_getdirentries64(fd: c_int, buf: ?*anyopaque, nbytes: usize, basep: ?*i64
 
 fn shim_kqueue() callconv(.c) c_int {
     record("_kqueue");
-    return kq.kqueueCreate();
+    const rc = kq.kqueueCreate();
+    errno.note(rc);
+    return rc;
 }
 
 fn shim_kevent(kqueue_fd: c_int, changelist: ?[*]const kq.Kevent, nchanges: c_int, eventlist: ?[*]kq.Kevent, nevents: c_int, timeout: ?*const std.c.timespec) callconv(.c) c_int {
     record("_kevent");
-    return kq.kevent(kqueue_fd, changelist, nchanges, eventlist, nevents, timeout);
+    const rc = kq.kevent(kqueue_fd, changelist, nchanges, eventlist, nevents, timeout);
+    errno.note(rc);
+    return rc;
 }
 
 fn rewriteBrewAlloc(arg: [*:0]const u8) ?[*:0]const u8 {
@@ -2704,7 +2818,9 @@ fn execWithBrewPaths(path: [*:0]const u8, argv: [*:null]const ?[*:0]const u8, en
 
 fn shim_execve(path: [*:0]const u8, argv: [*:null]const ?[*:0]const u8, envp: [*:null]const ?[*:0]const u8) callconv(.c) c_int {
     record("_execve");
-    return execWithBrewPaths(path, argv, envp);
+    const rc = execWithBrewPaths(path, argv, envp);
+    errno.note(rc);
+    return rc;
 }
 
 fn shim_execvp(file: [*:0]const u8, argv: [*:null]const ?[*:0]const u8) callconv(.c) c_int {
@@ -2726,6 +2842,7 @@ fn shim_execv(path: [*:0]const u8, argv: [*:null]const ?[*:0]const u8) callconv(
 fn shim_deny_syscall_generic() callconv(.c) c_int {
     record("_deny_syscall");
     __errno_location().* = 38; // ENOSYS
+    errno.note(-1);
     return -1;
 }
 
@@ -3366,7 +3483,9 @@ fn shim_madvise(addr: ?*anyopaque, len: usize, darwin_advice: c_int) callconv(.c
         5 => 8,
         else => darwin_advice,
     };
-    return madvise(addr, len, lx);
+    const rc = madvise(addr, len, lx);
+    errno.note(rc);
+    return rc;
 }
 
 fn shim_mprotect(addr: *anyopaque, len: usize, prot: c_int) callconv(.c) c_int {
@@ -3388,6 +3507,7 @@ fn shim_putenv(string: [*:0]u8) callconv(.c) c_int {
     if (std.mem.indexOfScalar(u8, str, '=')) |eq| {
         if (!envSetLocked(str[0..eq], str[eq + 1 ..])) {
             __errno_location().* = 12;
+            errno.note(-1);
             return -1;
         }
         return 0;
@@ -3814,31 +3934,20 @@ fn linuxLockTypeToDarwin(t: i16) i16 {
     };
 }
 
-fn shim_fcntl(fd: c_int, darwin_cmd: c_int, ...) callconv(.c) c_int {
+fn shim_fcntl(fd: c_int, darwin_cmd: c_int, a1: usize, a2: usize) callconv(.c) c_int {
+    _ = a2;
     record("_fcntl");
-    switch (darwin_cmd) {
-        1 => return fcntl(fd, 1), // F_GETFD
-        3 => { // F_GETFL
-            const rc = fcntl(fd, 3);
-            if (rc < 0) return rc;
-            return translateLinuxOpenFlagsToDarwin(rc);
+    const rc: c_int = switch (darwin_cmd) {
+        1 => fcntl(fd, 1), // F_GETFD
+        3 => blk: { // F_GETFL
+            const r = fcntl(fd, 3);
+            if (r < 0) break :blk r;
+            break :blk translateLinuxOpenFlagsToDarwin(r);
         },
-        0, 2 => { // F_DUPFD, F_SETFD
-            var ap = @cVaStart();
-            defer @cVaEnd(&ap);
-            const arg = @cVaArg(&ap, c_long);
-            return fcntl(fd, darwin_cmd, arg);
-        },
-        4 => { // F_SETFL
-            var ap = @cVaStart();
-            defer @cVaEnd(&ap);
-            const arg = @cVaArg(&ap, c_int);
-            return fcntl(fd, 4, translateDarwinOpenFlags(arg));
-        },
-        7, 8, 9 => { // Darwin F_GETLK=7, F_SETLK=8, F_SETLKW=9 -> Linux 5, 6, 7
-            var ap = @cVaStart();
-            defer @cVaEnd(&ap);
-            const dfl = @cVaArg(&ap, *DarwinFlock);
+        0, 2 => fcntl(fd, darwin_cmd, a1), // F_DUPFD, F_SETFD
+        4 => fcntl(fd, 4, translateDarwinOpenFlags(@intCast(a1))), // F_SETFL
+        7, 8, 9 => blk: { // Darwin F_GETLK=7, F_SETLK=8, F_SETLKW=9 -> Linux 5,6,7
+            const dfl: *DarwinFlock = @ptrFromInt(a1);
             var lfl = LinuxFlock{
                 .l_type = darwinLockTypeToLinux(dfl.l_type),
                 .l_whence = dfl.l_whence,
@@ -3846,40 +3955,34 @@ fn shim_fcntl(fd: c_int, darwin_cmd: c_int, ...) callconv(.c) c_int {
                 .l_len = dfl.l_len,
                 .l_pid = dfl.l_pid,
             };
-            const lx_cmd: c_int = darwin_cmd - 2;
-            const rc = fcntl(fd, lx_cmd, &lfl);
-            if (rc == 0 and darwin_cmd == 7) {
+            const r = fcntl(fd, darwin_cmd - 2, &lfl);
+            if (r == 0 and darwin_cmd == 7) {
                 dfl.l_type = linuxLockTypeToDarwin(lfl.l_type);
                 dfl.l_whence = lfl.l_whence;
                 dfl.l_start = lfl.l_start;
                 dfl.l_len = lfl.l_len;
                 dfl.l_pid = lfl.l_pid;
             }
-            return rc;
+            break :blk r;
         },
-        50 => { // Darwin F_GETPATH -> readlink("/proc/self/fd/<fd>")
-            var ap = @cVaStart();
-            defer @cVaEnd(&ap);
-            const out_buf = @cVaArg(&ap, [*]u8);
+        50 => blk: { // Darwin F_GETPATH -> readlink("/proc/self/fd/<fd>")
+            const out_buf: [*]u8 = @ptrFromInt(a1);
             var proc_path_buf: [64]u8 = undefined;
-            const proc_path = std.fmt.bufPrintZ(&proc_path_buf, "/proc/self/fd/{d}", .{fd}) catch return -1;
+            const proc_path = std.fmt.bufPrintZ(&proc_path_buf, "/proc/self/fd/{d}", .{fd}) catch break :blk -1;
             const n = readlink(proc_path.ptr, out_buf, 1023);
-            if (n < 0) return -1;
+            if (n < 0) break :blk -1;
             out_buf[@intCast(n)] = 0;
-            return 0;
+            break :blk 0;
         },
-        51, 85 => return fsync(fd), // Darwin F_FULLFSYNC=51, F_BARRIERFSYNC=85
-        67 => { // F_DUPFD_CLOEXEC (Darwin 67 -> Linux 1030)
-            var ap = @cVaStart();
-            defer @cVaEnd(&ap);
-            const arg = @cVaArg(&ap, c_long);
-            return fcntl(fd, 1030, arg);
-        },
-        else => {
+        51, 85 => fsync(fd), // F_FULLFSYNC, F_BARRIERFSYNC
+        67 => fcntl(fd, 1030, a1), // F_DUPFD_CLOEXEC (Darwin 67 -> Linux 1030)
+        else => blk: {
             __errno_location().* = 22; // EINVAL
-            return -1;
+            break :blk -1;
         },
-    }
+    };
+    errno.note(rc);
+    return rc;
 }
 
 fn shim_memmove_chk(dst: *anyopaque, src: *const anyopaque, len: usize, dstlen: usize) callconv(.c) *anyopaque {
@@ -4450,6 +4553,7 @@ pub fn shim_sigaddset(set: *u32, darwin_sig: c_int) callconv(.c) c_int {
 pub fn shim_sigismember(set: *const u32, darwin_sig: c_int) callconv(.c) c_int {
     if (darwin_sig <= 0 or darwin_sig > 32) {
         __errno_location().* = 22;
+        errno.note(-1);
         return -1;
     }
     return if ((set.* & (@as(u32, 1) << @intCast(darwin_sig - 1))) != 0) 1 else 0;
@@ -4629,6 +4733,7 @@ fn shim_sigaction(darwin_sig: c_int, act: ?*const DarwinSigaction, oact: ?*Darwi
     const lx_sig = translateDarwinSignal(darwin_sig);
     if (lx_sig <= 0 or lx_sig > 64) {
         __errno_location().* = 22;
+        errno.note(-1);
         return -1;
     }
     if (shim_log_enabled and darwin_sig == 16 and act != null) {
@@ -4677,6 +4782,7 @@ fn shim_sigaction(darwin_sig: c_int, act: ?*const DarwinSigaction, oact: ?*Darwi
     const sres: isize = @bitCast(rc);
     if (sres < 0) {
         __errno_location().* = @intCast(-sres);
+        errno.note(-1);
         return -1;
     }
     if (oact) |oa| {
@@ -4707,6 +4813,7 @@ fn shim_sigprocmask(darwin_how: c_int, set: ?*const u32, oset: ?*u32) callconv(.
         3 => 2, // SIG_SETMASK
         else => {
             __errno_location().* = 22;
+            errno.note(-1);
             return -1;
         },
     };
@@ -4720,6 +4827,7 @@ fn shim_sigprocmask(darwin_how: c_int, set: ?*const u32, oset: ?*u32) callconv(.
     const sres: isize = @bitCast(rc);
     if (sres < 0) {
         __errno_location().* = @intCast(-sres);
+        errno.note(-1);
         return -1;
     }
     if (oset) |o| o.* = linuxSigsetToDarwin(lx_oset);
@@ -4777,7 +4885,9 @@ fn shim_sigaltstack(ss: ?*const DarwinStackT, oss: ?*DarwinStackT) callconv(.c) 
 
 fn shim_kill(pid: c_int, darwin_sig: c_int) callconv(.c) c_int {
     record("_kill");
-    return kill(pid, translateDarwinSignal(darwin_sig));
+    const rc = kill(pid, translateDarwinSignal(darwin_sig));
+    errno.note(rc);
+    return rc;
 }
 
 fn shim_openat(dirfd_in: c_int, path: [*:0]const u8, darwin_oflag: c_int, ...) callconv(.c) c_int {
@@ -4921,12 +5031,16 @@ fn shim_mmap(addr: ?*anyopaque, len: usize, prot: c_int, darwin_flags: c_int, fd
     var lf: u32 = df & 0x0003; // MAP_SHARED (1) | MAP_PRIVATE (2)
     if ((df & 0x0010) != 0) lf |= 0x0010; // MAP_FIXED
     if ((df & 0x1000) != 0) lf |= 0x0020; // Darwin MAP_ANON (0x1000) -> Linux MAP_ANONYMOUS (0x20)
-    return mmap(addr, len, prot, @bitCast(lf), fd, offset);
+    const ptr = mmap(addr, len, prot, @bitCast(lf), fd, offset);
+    if (@intFromPtr(ptr) == std.math.maxInt(usize)) errno.note(-1); // MAP_FAILED
+    return ptr;
 }
 
 fn shim_munmap(addr: ?*anyopaque, len: usize) callconv(.c) c_int {
     record("_munmap");
-    return munmap(addr, len);
+    const rc = munmap(addr, len);
+    errno.note(rc);
+    return rc;
 }
 
 // libedit (BSD EditLine) clean implementation over DarwinFile
@@ -5340,9 +5454,13 @@ fn shim_open(path: [*:0]const u8, darwin_oflag: c_int, ...) callconv(.c) c_int {
         var ap = @cVaStart();
         defer @cVaEnd(&ap);
         const mode = @cVaArg(&ap, c_uint);
-        return open(lx_path, linux_flags, mode);
+        const rc = open(lx_path, linux_flags, mode);
+        errno.note(rc);
+        return rc;
     }
-    return open(lx_path, linux_flags, @as(c_uint, 0));
+    const rc = open(lx_path, linux_flags, @as(c_uint, 0));
+    errno.note(rc);
+    return rc;
 }
 
 pub fn translateDarwinLocaleCategory(darwin_cat: c_int) c_int {
@@ -5506,7 +5624,7 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_pause", .linux_equiv = "libc:pause", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pause) },
         .{ .darwin_symbol = "_pthread_create", .linux_equiv = "libpthread:pthread_create", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_create) },
         .{ .darwin_symbol = "_pthread_join", .linux_equiv = "libpthread:pthread_join", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_join) },
-        .{ .darwin_symbol = "_pthread_self", .linux_equiv = "libpthread:pthread_self", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_self) },
+        .{ .darwin_symbol = "_pthread_self", .linux_equiv = "libpthread:pthread_self", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_self) },
         .{ .darwin_symbol = "_pthread_mutex_init", .linux_equiv = "libpthread:pthread_mutex_init", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_mutex_init) },
         .{ .darwin_symbol = "_pthread_mutex_lock", .linux_equiv = "libpthread:pthread_mutex_lock", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_mutex_lock) },
         .{ .darwin_symbol = "_pthread_mutex_unlock", .linux_equiv = "libpthread:pthread_mutex_unlock", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_mutex_unlock) },
@@ -5826,7 +5944,7 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_if_indextoname", .linux_equiv = "libc:if_indextoname", .status = .NATIVE_MAPPING, .address = @intFromPtr(&if_indextoname) },
         .{ .darwin_symbol = "_getifaddrs", .linux_equiv = "libc:getifaddrs", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getifaddrs) },
         .{ .darwin_symbol = "_freeifaddrs", .linux_equiv = "libc:freeifaddrs", .status = .NATIVE_MAPPING, .address = @intFromPtr(&freeifaddrs) },
-        .{ .darwin_symbol = "_gai_strerror", .linux_equiv = "libc:gai_strerror", .status = .NATIVE_MAPPING, .address = @intFromPtr(&gai_strerror) },
+        .{ .darwin_symbol = "_gai_strerror", .linux_equiv = "libc:gai_strerror", .status = .THIN_SHIM, .address = @intFromPtr(&shim_gai_strerror) },
         .{ .darwin_symbol = "_htons", .linux_equiv = "libc:htons", .status = .NATIVE_MAPPING, .address = @intFromPtr(&htons) },
         .{ .darwin_symbol = "_ntohl", .linux_equiv = "libc:ntohl", .status = .NATIVE_MAPPING, .address = @intFromPtr(&ntohl) },
         .{ .darwin_symbol = "_ntohs", .linux_equiv = "libc:ntohs", .status = .NATIVE_MAPPING, .address = @intFromPtr(&ntohs) },
@@ -6030,7 +6148,7 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_pthread_setspecific", .linux_equiv = "libpthread:pthread_setspecific", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_setspecific) },
         .{ .darwin_symbol = "__tlv_bootstrap", .linux_equiv = "reimplemented:macho_tlv (preserves caller regs)", .status = .REIMPLEMENTED, .address = @intFromPtr(&tlv_bootstrap_preserve) },
         .{ .darwin_symbol = "_environ", .linux_equiv = "data:guest envp block", .status = .REIMPLEMENTED, .address = @intFromPtr(&guest_environ_var) },
-        .{ .darwin_symbol = "_dup", .linux_equiv = "libc:dup", .status = .NATIVE_MAPPING, .address = @intFromPtr(&dup) },
+        .{ .darwin_symbol = "_dup", .linux_equiv = "libc:dup", .status = .THIN_SHIM, .address = @intFromPtr(&shim_dup) },
         .{ .darwin_symbol = "_pipe", .linux_equiv = "libc:pipe", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pipe) },
         .{ .darwin_symbol = "_fork", .linux_equiv = "libc:fork", .status = .NATIVE_MAPPING, .address = @intFromPtr(&fork) },
         .{ .darwin_symbol = "_wait", .linux_equiv = "libc:wait", .status = .NATIVE_MAPPING, .address = @intFromPtr(&wait) },
@@ -6093,12 +6211,12 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_fgets", .linux_equiv = "libc:fgets(DarwinFile)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_fgets) },
         .{ .darwin_symbol = "_isatty", .linux_equiv = "libc:isatty", .status = .NATIVE_MAPPING, .address = @intFromPtr(&isatty) },
         .{ .darwin_symbol = "_access", .linux_equiv = "libc:access(brew paths)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_access_brew) },
-        .{ .darwin_symbol = "_getcwd", .linux_equiv = "libc:getcwd", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getcwd) },
+        .{ .darwin_symbol = "_getcwd", .linux_equiv = "libc:getcwd", .status = .THIN_SHIM, .address = @intFromPtr(&shim_getcwd) },
         .{ .darwin_symbol = "_chdir", .linux_equiv = "libc:chdir", .status = .NATIVE_MAPPING, .address = @intFromPtr(&chdir) },
-        .{ .darwin_symbol = "_unlink", .linux_equiv = "libc:unlink", .status = .NATIVE_MAPPING, .address = @intFromPtr(&unlink) },
+        .{ .darwin_symbol = "_unlink", .linux_equiv = "libc:unlink", .status = .THIN_SHIM, .address = @intFromPtr(&shim_unlink) },
         .{ .darwin_symbol = "_setenv", .linux_equiv = "reimplemented:guest env store", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_setenv) },
         .{ .darwin_symbol = "_unsetenv", .linux_equiv = "reimplemented:guest env store", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_unsetenv) },
-        .{ .darwin_symbol = "_usleep", .linux_equiv = "libc:usleep", .status = .NATIVE_MAPPING, .address = @intFromPtr(&usleep) },
+        .{ .darwin_symbol = "_usleep", .linux_equiv = "libc:usleep", .status = .THIN_SHIM, .address = @intFromPtr(&shim_usleep) },
         .{ .darwin_symbol = "_sleep", .linux_equiv = "libc:sleep", .status = .NATIVE_MAPPING, .address = @intFromPtr(&sleep) },
         .{ .darwin_symbol = "_arc4random", .linux_equiv = "linux:getrandom", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_arc4random) },
         .{ .darwin_symbol = "_arc4random_buf", .linux_equiv = "linux:getrandom", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_arc4random_buf) },
@@ -6181,11 +6299,11 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_execve", .linux_equiv = "libc:execve(brew paths)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_execve) },
         .{ .darwin_symbol = "_fchdir", .linux_equiv = "libc:fchdir", .status = .NATIVE_MAPPING, .address = @intFromPtr(&fchdir) },
         .{ .darwin_symbol = "_mkdtemp", .linux_equiv = "libc:mkdtemp", .status = .NATIVE_MAPPING, .address = @intFromPtr(&mkdtemp) },
-        .{ .darwin_symbol = "_getrlimit", .linux_equiv = "libc:getrlimit(rlimit 2x64)", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getrlimit) },
+        .{ .darwin_symbol = "_getrlimit", .linux_equiv = "libc:getrlimit(rlimit 2x64)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_getrlimit) },
         .{ .darwin_symbol = "_getdtablesize", .linux_equiv = "libc:getrlimit(RLIMIT_NOFILE)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_getdtablesize) },
         .{ .darwin_symbol = "_issetugid", .linux_equiv = "reimplemented:0", .status = .THIN_SHIM, .address = @intFromPtr(&shim_issetugid) },
         .{ .darwin_symbol = "_memset_s", .linux_equiv = "reimplemented:annex-k", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_memset_s) },
-        .{ .darwin_symbol = "_setrlimit", .linux_equiv = "libc:setrlimit(rlimit 2x64)", .status = .NATIVE_MAPPING, .address = @intFromPtr(&setrlimit) },
+        .{ .darwin_symbol = "_setrlimit", .linux_equiv = "libc:setrlimit(rlimit 2x64)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_setrlimit) },
         .{ .darwin_symbol = "_bsearch", .linux_equiv = "libc:bsearch", .status = .NATIVE_MAPPING, .address = @intFromPtr(&bsearch) },
         .{ .darwin_symbol = "_newlocale", .linux_equiv = "libc:newlocale", .status = .NATIVE_MAPPING, .address = @intFromPtr(&newlocale) },
         .{ .darwin_symbol = "_freelocale", .linux_equiv = "libc:freelocale", .status = .NATIVE_MAPPING, .address = @intFromPtr(&freelocale) },
@@ -6357,7 +6475,7 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_getgrgid_r", .linux_equiv = "libc:getgrgid_r(group same)", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getgrgid_r) },
         .{ .darwin_symbol = "_getnameinfo", .linux_equiv = "libc:getnameinfo(NI/EAI mapped)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_getnameinfo) },
         .{ .darwin_symbol = "_wait4", .linux_equiv = "libc:wait4", .status = .NATIVE_MAPPING, .address = @intFromPtr(&wait4) },
-        .{ .darwin_symbol = "_pthread_attr_getstacksize", .linux_equiv = "libc:pthread_attr_getstacksize", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_attr_getstacksize) },
+        .{ .darwin_symbol = "_pthread_attr_getstacksize", .linux_equiv = "libc:pthread_attr_getstacksize", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_attr_getstacksize) },
         .{ .darwin_symbol = "_pthread_cond_timedwait_relative_np", .linux_equiv = "libc:cond_timedwait(rel->abs)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_cond_timedwait_relative) },
         .{ .darwin_symbol = "_pthread_kill", .linux_equiv = "libc:pthread_kill(sig mapped)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_kill) },
         .{ .darwin_symbol = "_pthread_threadid_np", .linux_equiv = "linux:gettid", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_threadid_np) },
@@ -6450,7 +6568,7 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_posix_spawnp", .linux_equiv = "reimplemented:ENOSYS", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_posix_spawnp) },
         .{ .darwin_symbol = "_posix_spawnattr_setpgroup", .linux_equiv = "reimplemented:noop", .status = .THIN_SHIM, .address = @intFromPtr(&shim_psattr_setpgroup) },
         .{ .darwin_symbol = "_posix_spawnattr_getpgroup", .linux_equiv = "reimplemented:0", .status = .THIN_SHIM, .address = @intFromPtr(&shim_psattr_getpgroup) },
-        .{ .darwin_symbol = "_pthread_attr_init", .linux_equiv = "libc:pthread_attr_init(64B guest > 56B glibc)", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_attr_init) },
+        .{ .darwin_symbol = "_pthread_attr_init", .linux_equiv = "libc:pthread_attr_init(64B guest > 56B glibc)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_attr_init) },
         .{ .darwin_symbol = "_pthread_attr_destroy", .linux_equiv = "libc:pthread_attr_destroy", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pthread_attr_destroy) },
         .{ .darwin_symbol = "_pthread_attr_setdetachstate", .linux_equiv = "libc:pthread_attr_setdetachstate(2->1)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_attr_setdetachstate) },
         .{ .darwin_symbol = "_pthread_attr_getdetachstate", .linux_equiv = "libc:pthread_attr_getdetachstate(1->2)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_attr_getdetachstate) },
@@ -6520,8 +6638,8 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_recvfrom", .linux_equiv = "libc:recvfrom(sockaddr translated)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_recvfrom) },
         .{ .darwin_symbol = "_setsockopt", .linux_equiv = "libc:setsockopt(SO_NOSIGPIPE ignored)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_setsockopt) },
         .{ .darwin_symbol = "_getsockopt", .linux_equiv = "libc:getsockopt(SO_* mapped)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_getsockopt) },
-        .{ .darwin_symbol = "_listen", .linux_equiv = "libc:listen", .status = .NATIVE_MAPPING, .address = @intFromPtr(&listen) },
-        .{ .darwin_symbol = "_shutdown", .linux_equiv = "libc:shutdown", .status = .NATIVE_MAPPING, .address = @intFromPtr(&shutdown) },
+        .{ .darwin_symbol = "_listen", .linux_equiv = "libc:listen", .status = .THIN_SHIM, .address = @intFromPtr(&shim_listen) },
+        .{ .darwin_symbol = "_shutdown", .linux_equiv = "libc:shutdown", .status = .THIN_SHIM, .address = @intFromPtr(&shim_shutdown) },
         .{ .darwin_symbol = "_fseeko", .linux_equiv = "libc:fseeko(DarwinFile)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_fseeko) },
         .{ .darwin_symbol = "_fsetxattr", .linux_equiv = "libc:fsetxattr(no position)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_fsetxattr) },
         .{ .darwin_symbol = "_writev", .linux_equiv = "libc:writev(iovec 16B)", .status = .NATIVE_MAPPING, .address = @intFromPtr(&writev) },
@@ -6540,8 +6658,8 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_setvbuf", .linux_equiv = "libc:setvbuf(DarwinFile)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_setvbuf) },
         .{ .darwin_symbol = "_popen$DARWIN_EXTSN", .linux_equiv = "libc:popen(DarwinFile)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_popen) },
         .{ .darwin_symbol = "_pclose", .linux_equiv = "libc:pclose(DarwinFile)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pclose) },
-        .{ .darwin_symbol = "_lseek", .linux_equiv = "libc:lseek", .status = .NATIVE_MAPPING, .address = @intFromPtr(&lseek) },
-        .{ .darwin_symbol = "_dup2", .linux_equiv = "libc:dup2", .status = .NATIVE_MAPPING, .address = @intFromPtr(&dup2) },
+        .{ .darwin_symbol = "_lseek", .linux_equiv = "libc:lseek", .status = .THIN_SHIM, .address = @intFromPtr(&shim_lseek) },
+        .{ .darwin_symbol = "_dup2", .linux_equiv = "libc:dup2", .status = .THIN_SHIM, .address = @intFromPtr(&shim_dup2) },
         .{ .darwin_symbol = "_waitpid", .linux_equiv = "libc:waitpid", .status = .NATIVE_MAPPING, .address = @intFromPtr(&waitpid) },
         .{ .darwin_symbol = "_execl", .linux_equiv = "libc:execl", .status = .NATIVE_MAPPING, .address = @intFromPtr(&execl) },
         .{ .darwin_symbol = "_execv", .linux_equiv = "libc:execv(brew paths)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_execv) },
@@ -6554,7 +6672,7 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_mkstemp", .linux_equiv = "libc:mkstemp", .status = .NATIVE_MAPPING, .address = @intFromPtr(&mkstemp) },
         .{ .darwin_symbol = "_mkostemp", .linux_equiv = "libc:mkostemp(mapped_O)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_mkostemp) },
         .{ .darwin_symbol = "_rename", .linux_equiv = "libc:rename", .status = .NATIVE_MAPPING, .address = @intFromPtr(&rename) },
-        .{ .darwin_symbol = "_chmod", .linux_equiv = "libc:chmod", .status = .NATIVE_MAPPING, .address = @intFromPtr(&chmod) },
+        .{ .darwin_symbol = "_chmod", .linux_equiv = "libc:chmod", .status = .THIN_SHIM, .address = @intFromPtr(&shim_chmod) },
         .{ .darwin_symbol = "_umask", .linux_equiv = "libc:umask", .status = .NATIVE_MAPPING, .address = @intFromPtr(&umask) },
         .{ .darwin_symbol = "_stpcpy", .linux_equiv = "libc:stpcpy", .status = .NATIVE_MAPPING, .address = @intFromPtr(&stpcpy) },
         .{ .darwin_symbol = "_strnlen", .linux_equiv = "libc:strnlen", .status = .NATIVE_MAPPING, .address = @intFromPtr(&strnlen) },
@@ -6792,7 +6910,7 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_pthread_mutexattr_init", .linux_equiv = "libpthread:pthread_mutexattr_init", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_mutexattr_init) },
         .{ .darwin_symbol = "_pthread_mutexattr_destroy", .linux_equiv = "libpthread:pthread_mutexattr_destroy", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_mutexattr_destroy) },
         .{ .darwin_symbol = "_pthread_mutexattr_settype", .linux_equiv = "libpthread:pthread_mutexattr_settype(mapped)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_mutexattr_settype) },
-        .{ .darwin_symbol = "_rmdir", .linux_equiv = "libc:rmdir", .status = .NATIVE_MAPPING, .address = @intFromPtr(&rmdir) },
+        .{ .darwin_symbol = "_rmdir", .linux_equiv = "libc:rmdir", .status = .THIN_SHIM, .address = @intFromPtr(&shim_rmdir) },
         .{ .darwin_symbol = "_symlink", .linux_equiv = "libc:symlink", .status = .NATIVE_MAPPING, .address = @intFromPtr(&symlink) },
         .{ .darwin_symbol = "_sqrt", .linux_equiv = "libm:sqrt", .status = .NATIVE_MAPPING, .address = @intFromPtr(&sqrt) },
         .{ .darwin_symbol = "_trunc", .linux_equiv = "libm:trunc", .status = .NATIVE_MAPPING, .address = @intFromPtr(&trunc) },
@@ -7103,6 +7221,7 @@ fn shim_sigdelset(set: *u32, sig: c_int) callconv(.c) c_int {
     record("_sigdelset");
     if (sig < 1 or sig > 32) {
         __errno_location().* = 22;
+        errno.note(-1);
         return -1;
     }
     set.* &= ~(@as(u32, 1) << @intCast(sig - 1));
@@ -7216,6 +7335,7 @@ fn shim_vfork_denied() callconv(.c) c_int {
 fn shim_settimeofday(_: ?*const anyopaque, _: ?*const anyopaque) callconv(.c) c_int {
     record("_settimeofday");
     __errno_location().* = 1;
+    errno.note(-1);
     return -1;
 }
 
@@ -7397,6 +7517,7 @@ fn shim_chflags(_: [*:0]const u8, _: u32) callconv(.c) c_int {
 fn shim_lchflags(_: [*:0]const u8, _: u32) callconv(.c) c_int {
     record("_lchflags");
     __errno_location().* = 95;
+    errno.note(-1);
     return -1;
 }
 
