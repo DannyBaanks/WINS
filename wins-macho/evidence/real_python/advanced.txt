@@ -25,7 +25,10 @@ b'abc'
 ## shared memory
 psm_ 65
 
-## urllib http/https (host CA bundle)
+## ssl default context (host CA fallback)
+{'x509': 112, 'crl': 0, 'x509_ca': 112}
+
+## urllib http/https (no env flags)
 200
 200
 

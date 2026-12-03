@@ -559,8 +559,8 @@ if [ "${WINS_MACHO_NET_TESTS:-0}" = "1" ] && [ -x "$CORPUS/gh/2.53.0/bin/gh" ]; 
         out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PYNET" -c 'import urllib.request; print(urllib.request.urlopen("http://example.com", timeout=20).status)' 2>/dev/null | tail -1)"
         if [ "$out" = "200" ]; then ok "python urllib http 200"; else bad "python urllib http: $out"; fi
         if [ -f /etc/ssl/certs/ca-certificates.crt ]; then
-            out="$("$LOADER" --env SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PYNET" -c 'import urllib.request; print(urllib.request.urlopen("https://example.com", timeout=20).status)' 2>/dev/null | tail -1)"
-            if [ "$out" = "200" ]; then ok "python urllib https 200 (guest OpenSSL, host CA)"; else bad "python urllib https: $out"; fi
+            out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PYNET" -c 'import urllib.request; print(urllib.request.urlopen("https://example.com", timeout=20).status)' 2>/dev/null | tail -1)"
+            if [ "$out" = "200" ]; then ok "python urllib https 200 (guest OpenSSL, host CA fallback)"; else bad "python urllib https: $out"; fi
         else
             echo "SKIP  python urllib https (no host CA bundle)"
         fi

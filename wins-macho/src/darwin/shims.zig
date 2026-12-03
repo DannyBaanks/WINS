@@ -5215,8 +5215,15 @@ threadlocal var brew_path_buf: [1024]u8 = undefined;
 /// Bottles bake `/usr/local/Cellar/<formula>/<version>/...` into binaries and
 /// helper scripts; redirect those paths into the extracted corpus root.
 fn rewriteBrewPath(pathz: [*:0]const u8) [*:0]const u8 {
-    const root = brew_prefix orelse return pathz;
     const p = std.mem.span(pathz);
+    // Darwin/Homebrew OpenSSL trust store -> the host Linux CA bundle. The
+    // bottle's OPENSSLDIR (/usr/local/etc/openssl@3) is not installed here;
+    // SecTrust already uses the host store, so the OpenSSL path must match it.
+    if (std.mem.endsWith(u8, p, "/etc/openssl@3/cert.pem") or std.mem.eql(u8, p, "/etc/ssl/cert.pem")) {
+        const host_ca = "/etc/ssl/certs/ca-certificates.crt";
+        if (access(pathz, 0) != 0 and access(host_ca, 0) == 0) return host_ca;
+    }
+    const root = brew_prefix orelse return pathz;
     if (std.mem.startsWith(u8, p, "/usr/local/etc/")) {
         const rest = p["/usr/local/etc/".len..];
         const slash = std.mem.indexOfScalar(u8, rest, '/') orelse rest.len;
