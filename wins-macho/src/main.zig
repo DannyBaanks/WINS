@@ -1,4 +1,19 @@
 const std = @import("std");
+
+/// Fail fast: the stock panic handler initialises the threaded stderr writer,
+/// which can deadlock or fault once guest TLS/threads are in play. Write the
+/// message and the faulting return address with a raw write and exit.
+extern "c" fn write(fd: c_int, buf: [*]const u8, count: usize) isize;
+
+pub const panic = std.debug.FullPanic(panicFn);
+
+fn panicFn(msg: []const u8, first_trace_addr: ?usize) noreturn {
+    var buf: [256]u8 = undefined;
+    const line = std.fmt.bufPrint(&buf, "PANIC: {s} @0x{x}\n", .{ msg, first_trace_addr orelse 0 }) catch "PANIC\n";
+    _ = write(2, line.ptr, line.len);
+    std.os.linux.exit(134);
+}
+
 const wins_macho = @import("wins_macho");
 
 pub fn main(init: std.process.Init) !void {

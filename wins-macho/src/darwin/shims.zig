@@ -252,7 +252,6 @@ extern "c" fn listen(fd: c_int, backlog: c_int) c_int;
 extern "c" fn shutdown(fd: c_int, how: c_int) c_int;
 extern "c" fn fseeko(stream: *anyopaque, off: i64, whence: c_int) c_int;
 extern "c" fn fsetxattr(fd: c_int, name: [*:0]const u8, value: ?*const anyopaque, size: usize, flags: c_int) c_int;
-extern "c" fn gai_strerror(code: c_int) [*:0]const u8;
 extern "c" fn getgroups(size: c_int, list: ?[*]u32) c_int;
 extern "c" fn getgrouplist(name: [*:0]const u8, gid: u32, groups: ?[*]u32, ngroups: *c_int) c_int;
 extern "c" fn inet_ntop(af: c_int, src: ?*const anyopaque, dst: [*]u8, size: u32) ?[*:0]const u8;
@@ -261,8 +260,6 @@ extern "c" fn send(fd: c_int, buf: ?*const anyopaque, n: usize, flags: c_int) is
 extern "c" fn recv(fd: c_int, buf: ?*anyopaque, n: usize, flags: c_int) isize;
 extern "c" fn fnmatch(pattern: [*:0]const u8, string: [*:0]const u8, flags: c_int) c_int;
 extern "c" fn getifaddrs(ifap: *?*anyopaque) c_int;
-extern "c" fn freeifaddrs(ifa: ?*anyopaque) void;
-extern "c" fn if_nametoindex(name: [*:0]const u8) c_uint;
 extern "c" fn gethostbyname(name: [*:0]const u8) ?*anyopaque;
 extern "c" fn gethostbyname2(name: [*:0]const u8, af: c_int) ?*anyopaque;
 extern "c" fn gethostbyaddr(addr: ?*const anyopaque, len: u32, af: c_int) ?*anyopaque;
@@ -1088,6 +1085,104 @@ fn shim_getenv(name: [*:0]const u8) callconv(.c) ?[*:0]u8 {
         }
     }
     return getenv(name);
+}
+
+
+// ---- mutable guest environment -------------------------------------------------
+// Guest setenv/unsetenv/putenv must NOT touch the loader's own environ: Zig's
+// start code caches a [:null] slice over the C environ array, and glibc reallocs
+// that array on mutation. A later std scan (e.g. the first stderr write) then
+// walks freed memory, hits a NULL hole and panics. Keep the guest's environment
+// in our own store; getenv/_environ/spawn read it.
+var env_entries: std.ArrayListUnmanaged([:0]u8) = .empty;
+var env_initialized = false;
+var env_mutex: std.atomic.Mutex = .unlocked;
+
+fn envLock() void {
+    while (!env_mutex.tryLock()) std.atomic.spinLoopHint();
+}
+fn envUnlock() void {
+    env_mutex.unlock();
+}
+
+fn envRebuildLocked() void {
+    const n = env_entries.items.len;
+    const arr = std.heap.c_allocator.alloc(?[*:0]const u8, n + 1) catch return;
+    for (env_entries.items, 0..) |ent, i| arr[i] = ent.ptr;
+    arr[n] = null;
+    guest_env = @ptrCast(arr.ptr);
+    guest_environ_var = @ptrCast(arr.ptr);
+    ns_environ_storage = @ptrCast(arr.ptr);
+}
+
+fn envEnsureInitLocked() void {
+    if (env_initialized) return;
+    env_initialized = true;
+    if (guest_env) |env| {
+        var i: usize = 0;
+        while (env[i]) |kv| : (i += 1) {
+            const str = std.mem.span(kv);
+            const copy = std.heap.c_allocator.dupeZ(u8, str) catch continue;
+            env_entries.append(std.heap.c_allocator, copy) catch continue;
+        }
+    }
+    envRebuildLocked();
+}
+
+fn envIndexOfLocked(name: []const u8) ?usize {
+    for (env_entries.items, 0..) |ent, i| {
+        const str = std.mem.span(ent.ptr);
+        if (str.len > name.len and str[name.len] == '=' and std.mem.eql(u8, str[0..name.len], name)) return i;
+    }
+    return null;
+}
+
+fn envSetLocked(name: []const u8, value: []const u8) bool {
+    const joined = std.fmt.allocPrintSentinel(std.heap.c_allocator, "{s}={s}", .{ name, value }, 0) catch return false;
+    if (envIndexOfLocked(name)) |idx| {
+        // The old string is leaked on purpose: guests may still hold getenv results.
+        env_entries.items[idx] = joined;
+    } else {
+        env_entries.append(std.heap.c_allocator, joined) catch return false;
+    }
+    envRebuildLocked();
+    return true;
+}
+
+fn shim_setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) callconv(.c) c_int {
+    record("_setenv");
+    const n = std.mem.span(name);
+    const v = std.mem.span(value);
+    if (n.len == 0 or std.mem.indexOfScalar(u8, n, '=') != null) {
+        __errno_location().* = 22; // EINVAL
+        return -1;
+    }
+    envLock();
+    defer envUnlock();
+    envEnsureInitLocked();
+    if (envIndexOfLocked(n) != null and overwrite == 0) return 0;
+    if (!envSetLocked(n, v)) {
+        __errno_location().* = 12; // ENOMEM
+        return -1;
+    }
+    return 0;
+}
+
+fn shim_unsetenv(name: [*:0]const u8) callconv(.c) c_int {
+    record("_unsetenv");
+    const n = std.mem.span(name);
+    if (n.len == 0 or std.mem.indexOfScalar(u8, n, '=') != null) {
+        __errno_location().* = 22;
+        return -1;
+    }
+    envLock();
+    defer envUnlock();
+    envEnsureInitLocked();
+    if (envIndexOfLocked(n)) |idx| {
+        _ = env_entries.orderedRemove(idx); // leaked like replaced entries
+        envRebuildLocked();
+    }
+    return 0;
 }
 
 fn shim_strlen(s: [*:0]const u8) callconv(.c) usize {
@@ -2082,11 +2177,6 @@ fn shim_uuid_generate(out: *[16]u8) callconv(.c) void {
 
 // Forking the loader is refused: the guest process is the loader itself and a
 // copy would duplicate its mapped images and signal state.
-fn shim_fork_denied() callconv(.c) c_int {
-    record("_fork");
-    __errno_location().* = 38; // ENOSYS
-    return -1;
-}
 
 fn shim_strlcpy(dst: [*]u8, src: [*:0]const u8, size: usize) callconv(.c) usize {
     record("_strlcpy");
@@ -2752,48 +2842,75 @@ fn shim_psattr_setsig(_: *anyopaque, _: ?*const anyopaque, _: c_int) callconv(.c
     return 0;
 }
 
-fn buildSpawnLoaderArgv(path: [*:0]const u8, argv: [*:null]const ?[*:0]const u8) ?[*:null]const ?[*:0]const u8 {
-    var args: [192]?[*:0]const u8 = undefined;
-    var n: usize = 0;
-    args[n] = "/proc/self/exe";
-    n += 1;
-    args[n] = "--quiet";
-    n += 1;
-    args[n] = "--no-evidence";
-    n += 1;
+fn buildSpawnLoaderArgv(path: [*:0]const u8, argv: [*:null]const ?[*:0]const u8, envp: ?[*:null]const ?[*:0]const u8) ?[*:null]const ?[*:0]const u8 {
+    var list: std.ArrayListUnmanaged(?[*:0]const u8) = .empty;
+    const a = std.heap.c_allocator;
+    list.append(a, "/proc/self/exe") catch return null;
+    list.append(a, "--quiet") catch return null;
+    list.append(a, "--no-evidence") catch return null;
     for (loader_lib_dir_z[0..loader_lib_dir_n]) |d| {
-        args[n] = "--lib-dir";
-        args[n + 1] = d;
-        n += 2;
+        list.append(a, "--lib-dir") catch return null;
+        list.append(a, d) catch return null;
     }
-    args[n] = path;
-    n += 1;
+    // --env pairs are loader options: they must precede the target path,
+    // otherwise the guest (e.g. `python --version`) parses them.
+    if (envp) |ep| {
+        var e: usize = 0;
+        while (ep[e]) |kv| : (e += 1) {
+            list.append(a, "--env") catch return null;
+            list.append(a, kv) catch return null;
+        }
+    }
+    list.append(a, path) catch return null;
     var i: usize = 1;
-    while (argv[i]) |a| : (i += 1) {
-        if (n + 1 >= args.len) break;
-        args[n] = a;
-        n += 1;
+    while (argv[i]) |arg| : (i += 1) list.append(a, arg) catch return null;
+    list.append(a, null) catch return null;
+    return @ptrCast(list.items.ptr);
+}
+
+fn applyFileActions(fa: ?*const anyopaque) void {
+    if (fa) |fp| {
+        const hp: *const ?*anyopaque = @ptrCast(@alignCast(fp));
+        if (hp.*) |objp| {
+            const obj: *const SpawnActions = @ptrCast(@alignCast(objp));
+            var i: usize = 0;
+            while (i < obj.n) : (i += 1) _ = dup2(obj.ops[i].fd, obj.ops[i].newfd);
+        }
     }
-    args[n] = null;
-    const out = std.heap.c_allocator.alloc(?[*:0]const u8, n + 1) catch return null;
-    @memcpy(out, args[0 .. n + 1]);
-    return @ptrCast(out.ptr);
+}
+
+/// POSIX_SPAWN_SETEXEC: replace this process (pythonw's framework wrapper).
+fn execInPlace(path: [*:0]const u8, argv: [*:null]const ?[*:0]const u8, envp: [*:null]const ?[*:0]const u8, fa: ?*const anyopaque) noreturn {
+    applyFileActions(fa);
+    const lx = rewriteBrewPath(path);
+    if (isGuestMachO(lx)) {
+        if (buildSpawnLoaderArgv(lx, argv, envp)) |args| {
+            _ = execv("/proc/self/exe", @ptrCast(args));
+        }
+    } else {
+        _ = execve(lx, @ptrCast(argv), @ptrCast(envp));
+    }
+    std.os.linux.exit(127);
+}
+
+fn spawnAttrFlags(attr: ?*const anyopaque) c_short {
+    if (attr) |ap| {
+        const hp: *const ?*anyopaque = @ptrCast(@alignCast(ap));
+        if (hp.*) |objp| {
+            const a: *const SpawnAttr = @ptrCast(@alignCast(objp));
+            return a.flags;
+        }
+    }
+    return 0;
 }
 
 fn spawnExec(path: [*:0]const u8, argv: [*:null]const ?[*:0]const u8, envp: [*:null]const ?[*:0]const u8, pid: ?*c_int, fa: ?*const anyopaque) c_int {
     const lx = rewriteBrewPath(path);
-    const macho_args = if (isGuestMachO(lx)) buildSpawnLoaderArgv(lx, argv) else null;
+    const macho_args = if (isGuestMachO(lx)) buildSpawnLoaderArgv(lx, argv, envp) else null;
     const child = fork();
     if (child < 0) return 11; // EAGAIN
     if (child == 0) {
-        if (fa) |fp| {
-            const hp: *const ?*anyopaque = @ptrCast(@alignCast(fp));
-            if (hp.*) |objp| {
-                const obj: *const SpawnActions = @ptrCast(@alignCast(objp));
-                var i: usize = 0;
-                while (i < obj.n) : (i += 1) _ = dup2(obj.ops[i].fd, obj.ops[i].newfd);
-            }
-        }
+        applyFileActions(fa);
         if (macho_args) |args| {
             _ = execv("/proc/self/exe", @ptrCast(args));
         } else {
@@ -2807,7 +2924,7 @@ fn spawnExec(path: [*:0]const u8, argv: [*:null]const ?[*:0]const u8, envp: [*:n
 
 fn shim_posix_spawnp(pid: *c_int, file: [*:0]const u8, fa: ?*const anyopaque, attr: ?*const anyopaque, argv: [*:null]const ?[*:0]const u8, envp: [*:null]const ?[*:0]const u8) callconv(.c) c_int {
     record("_posix_spawnp");
-    _ = attr;
+    if ((spawnAttrFlags(attr) & 0x0040) != 0) execInPlace(file, argv, envp, fa);
     const f = std.mem.span(file);
     if (std.mem.indexOfScalar(u8, f, '/') != null) return spawnExec(file, argv, envp, pid, fa);
     var path_env: ?[]const u8 = null;
@@ -2828,7 +2945,8 @@ fn shim_posix_spawnp(pid: *c_int, file: [*:0]const u8, fa: ?*const anyopaque, at
 
 fn shim_posix_spawn(pid: *c_int, path: [*:0]const u8, fa: ?*const anyopaque, attr: ?*const anyopaque, argv: [*:null]const ?[*:0]const u8, envp: [*:null]const ?[*:0]const u8) callconv(.c) c_int {
     record("_posix_spawn");
-    _ = attr;
+    if (shim_log_enabled) std.debug.print("[spawn] pid=0x{x} path=0x{x} attr=0x{x} flags=0x{x}\n", .{ @intFromPtr(pid), @intFromPtr(path), if (attr) |a| @intFromPtr(a) else 0, spawnAttrFlags(attr) });
+    if ((spawnAttrFlags(attr) & 0x0040) != 0) execInPlace(path, argv, envp, fa);
     return spawnExec(path, argv, envp, pid, fa);
 }
 
@@ -3226,7 +3344,22 @@ fn shim_rewinddir(dirp: *anyopaque) callconv(.c) void {
 
 fn shim_putenv(string: [*:0]u8) callconv(.c) c_int {
     record("_putenv");
-    return putenv(string);
+    const str = std.mem.span(string);
+    envLock();
+    defer envUnlock();
+    envEnsureInitLocked();
+    if (std.mem.indexOfScalar(u8, str, '=')) |eq| {
+        if (!envSetLocked(str[0..eq], str[eq + 1 ..])) {
+            __errno_location().* = 12;
+            return -1;
+        }
+        return 0;
+    }
+    if (envIndexOfLocked(str)) |idx| {
+        _ = env_entries.orderedRemove(idx);
+        envRebuildLocked();
+    }
+    return 0;
 }
 
 fn shim_atol(nptr: [*:0]const u8) callconv(.c) c_long {
@@ -4464,6 +4597,13 @@ fn shim_sigaction(darwin_sig: c_int, act: ?*const DarwinSigaction, oact: ?*Darwi
     if (shim_log_enabled and darwin_sig == 16 and act != null) {
         std.debug.print("[sigaction] URG darwin_flags=0x{x}\n", .{act.?.sa_flags});
     }
+    // sigaction(2) rejects KILL/STOP (EINVAL) and signal 0; Zig's wrapper asserts
+    // instead of returning an error, so refuse before reaching it.
+    if (lx_sig == 9 or lx_sig == 19) {
+        if (shim_log_enabled) std.debug.print("[sigaction] refuse darwin={d} lx={d}\n", .{ darwin_sig, lx_sig });
+        __errno_location().* = 22; // EINVAL
+        return -1;
+    }
     var lx_act: std.os.linux.Sigaction = undefined;
     var lx_oact: std.os.linux.Sigaction = undefined;
     const lx_act_ptr: ?*const std.os.linux.Sigaction = if (act) |a| blk: {
@@ -5542,6 +5682,85 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "___extendhfsf2", .linux_equiv = "reimplemented:f16->f32", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_extendhfsf2) },
         .{ .darwin_symbol = "_clock_settime", .linux_equiv = "stub:EPERM", .status = .THIN_SHIM, .address = @intFromPtr(&shim_clock_settime) },
         .{ .darwin_symbol = "_settimeofday", .linux_equiv = "stub:EPERM", .status = .THIN_SHIM, .address = @intFromPtr(&shim_settimeofday) },
+        .{ .darwin_symbol = "_err", .linux_equiv = "reimplemented:BSD err(3)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_err) },
+        .{ .darwin_symbol = "___sincos_stret", .linux_equiv = "reimplemented:sincos struct", .status = .THIN_SHIM, .address = @intFromPtr(&shim_sincos_stret) },
+        .{ .darwin_symbol = "_chflags", .linux_equiv = "stub:ENOTSUP", .status = .THIN_SHIM, .address = @intFromPtr(&shim_chflags) },
+        .{ .darwin_symbol = "_lchflags", .linux_equiv = "stub:ENOTSUP", .status = .THIN_SHIM, .address = @intFromPtr(&shim_lchflags) },
+        .{ .darwin_symbol = "_ctermid_r", .linux_equiv = "reimplemented:/dev/tty", .status = .THIN_SHIM, .address = @intFromPtr(&shim_ctermid_r) },
+        .{ .darwin_symbol = "_forkpty", .linux_equiv = "libc:forkpty", .status = .THIN_SHIM, .address = @intFromPtr(&forkpty) },
+        .{ .darwin_symbol = "_openpty", .linux_equiv = "libc:openpty", .status = .THIN_SHIM, .address = @intFromPtr(&openpty) },
+        .{ .darwin_symbol = "_login_tty", .linux_equiv = "libc:login_tty", .status = .THIN_SHIM, .address = @intFromPtr(&login_tty) },
+        .{ .darwin_symbol = "_fstatvfs", .linux_equiv = "libc:fstatvfs", .status = .THIN_SHIM, .address = @intFromPtr(&fstatvfs) },
+        .{ .darwin_symbol = "_getgroups$DARWIN_EXTSN", .linux_equiv = "libc:getgroups", .status = .THIN_SHIM, .address = @intFromPtr(&getgroups) },
+        .{ .darwin_symbol = "_getloadavg", .linux_equiv = "libc:getloadavg", .status = .THIN_SHIM, .address = @intFromPtr(&getloadavg) },
+        .{ .darwin_symbol = "_killpg", .linux_equiv = "libc:killpg", .status = .THIN_SHIM, .address = @intFromPtr(&killpg) },
+        .{ .darwin_symbol = "_lockf", .linux_equiv = "libc:lockf", .status = .THIN_SHIM, .address = @intFromPtr(&lockf) },
+        .{ .darwin_symbol = "_nice", .linux_equiv = "libc:nice", .status = .THIN_SHIM, .address = @intFromPtr(&nice) },
+        .{ .darwin_symbol = "_pthread_attr_setscope", .linux_equiv = "libc:pthread_attr_setscope", .status = .THIN_SHIM, .address = @intFromPtr(&pthread_attr_setscope) },
+        .{ .darwin_symbol = "_sched_get_priority_max", .linux_equiv = "libc:sched_get_priority_max", .status = .THIN_SHIM, .address = @intFromPtr(&sched_get_priority_max) },
+        .{ .darwin_symbol = "_sched_get_priority_min", .linux_equiv = "libc:sched_get_priority_min", .status = .THIN_SHIM, .address = @intFromPtr(&sched_get_priority_min) },
+        .{ .darwin_symbol = "_setpgrp", .linux_equiv = "libc:setpgrp", .status = .THIN_SHIM, .address = @intFromPtr(&setpgrp) },
+        .{ .darwin_symbol = "_sigpending", .linux_equiv = "reimplemented:Darwin u32 sigset", .status = .THIN_SHIM, .address = @intFromPtr(&shim_sigpending) },
+        .{ .darwin_symbol = "_sigwait", .linux_equiv = "reimplemented:Darwin u32 sigset", .status = .THIN_SHIM, .address = @intFromPtr(&shim_sigwait) },
+        .{ .darwin_symbol = "_task_for_pid", .linux_equiv = "stub:KERN_FAILURE", .status = .THIN_SHIM, .address = @intFromPtr(&shim_task_fail) },
+        .{ .darwin_symbol = "_task_threads", .linux_equiv = "stub:KERN_FAILURE", .status = .THIN_SHIM, .address = @intFromPtr(&shim_task_threads) },
+        .{ .darwin_symbol = "_truncate", .linux_equiv = "libc:truncate", .status = .THIN_SHIM, .address = @intFromPtr(&truncate) },
+        .{ .darwin_symbol = "_ttyname_r", .linux_equiv = "libc:ttyname_r", .status = .THIN_SHIM, .address = @intFromPtr(&ttyname_r) },
+        .{ .darwin_symbol = "_wait3", .linux_equiv = "libc:wait3", .status = .THIN_SHIM, .address = @intFromPtr(&wait3) },
+        .{ .darwin_symbol = "_wcschr", .linux_equiv = "libc:wcschr", .status = .THIN_SHIM, .address = @intFromPtr(&wcschr) },
+        .{ .darwin_symbol = "_wcscmp", .linux_equiv = "libc:wcscmp", .status = .THIN_SHIM, .address = @intFromPtr(&wcscmp) },
+        .{ .darwin_symbol = "_wcscoll", .linux_equiv = "libc:wcscoll", .status = .THIN_SHIM, .address = @intFromPtr(&wcscoll) },
+        .{ .darwin_symbol = "_wcscpy", .linux_equiv = "libc:wcscpy", .status = .THIN_SHIM, .address = @intFromPtr(&wcscpy) },
+        .{ .darwin_symbol = "_wcsftime", .linux_equiv = "libc:wcsftime", .status = .THIN_SHIM, .address = @intFromPtr(&wcsftime) },
+        .{ .darwin_symbol = "_wcsncmp", .linux_equiv = "libc:wcsncmp", .status = .THIN_SHIM, .address = @intFromPtr(&wcsncmp) },
+        .{ .darwin_symbol = "_wcsncpy", .linux_equiv = "libc:wcsncpy", .status = .THIN_SHIM, .address = @intFromPtr(&wcsncpy) },
+        .{ .darwin_symbol = "_wcsrchr", .linux_equiv = "libc:wcsrchr", .status = .THIN_SHIM, .address = @intFromPtr(&wcsrchr) },
+        .{ .darwin_symbol = "_wcstok", .linux_equiv = "libc:wcstok", .status = .THIN_SHIM, .address = @intFromPtr(&wcstok) },
+        .{ .darwin_symbol = "_wcstol", .linux_equiv = "libc:wcstol", .status = .THIN_SHIM, .address = @intFromPtr(&wcstol) },
+        .{ .darwin_symbol = "_wmemcmp", .linux_equiv = "libc:wmemcmp", .status = .THIN_SHIM, .address = @intFromPtr(&wmemcmp) },
+        .{ .darwin_symbol = "_NSLookupAndBindSymbol", .linux_equiv = "stub:null", .status = .THIN_SHIM, .address = @intFromPtr(&shim_NSLookupAndBindSymbol) },
+        .{ .darwin_symbol = "_NSModuleForSymbol", .linux_equiv = "stub:null", .status = .THIN_SHIM, .address = @intFromPtr(&shim_NSModuleForSymbol) },
+        .{ .darwin_symbol = "_NSLibraryNameForModule", .linux_equiv = "stub:null", .status = .THIN_SHIM, .address = @intFromPtr(&shim_NSLibraryNameForModule) },
+        .{ .darwin_symbol = "_copysign", .linux_equiv = "libc:copysign", .status = .NATIVE_MAPPING, .address = @intFromPtr(&copysign) },
+        .{ .darwin_symbol = "___udivti3", .linux_equiv = "reimplemented:u128 udiv", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_udivti3) },
+        .{ .darwin_symbol = "___umodti3", .linux_equiv = "reimplemented:u128 umod", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_umodti3) },
+        .{ .darwin_symbol = "___multi3", .linux_equiv = "reimplemented:u128 mul", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_multi3) },
+        .{ .darwin_symbol = "_fabs", .linux_equiv = "libc:fabs", .status = .NATIVE_MAPPING, .address = @intFromPtr(&fabs) },
+        .{ .darwin_symbol = "_floor", .linux_equiv = "libc:floor", .status = .NATIVE_MAPPING, .address = @intFromPtr(&floor) },
+        .{ .darwin_symbol = "_round", .linux_equiv = "libc:round", .status = .NATIVE_MAPPING, .address = @intFromPtr(&round) },
+        .{ .darwin_symbol = "_fmin", .linux_equiv = "libc:fmin", .status = .NATIVE_MAPPING, .address = @intFromPtr(&fmin) },
+        .{ .darwin_symbol = "_fmax", .linux_equiv = "libc:fmax", .status = .NATIVE_MAPPING, .address = @intFromPtr(&fmax) },
+        .{ .darwin_symbol = "_nan", .linux_equiv = "libc:nan", .status = .NATIVE_MAPPING, .address = @intFromPtr(&nan) },
+        .{ .darwin_symbol = "_ilogb", .linux_equiv = "libc:ilogb", .status = .NATIVE_MAPPING, .address = @intFromPtr(&ilogb) },
+        .{ .darwin_symbol = "_scalbn", .linux_equiv = "libc:scalbn", .status = .NATIVE_MAPPING, .address = @intFromPtr(&scalbn) },
+        .{ .darwin_symbol = "_inet_aton", .linux_equiv = "libc:inet_aton", .status = .NATIVE_MAPPING, .address = @intFromPtr(&inet_aton) },
+        .{ .darwin_symbol = "_hstrerror", .linux_equiv = "libc:hstrerror", .status = .NATIVE_MAPPING, .address = @intFromPtr(&hstrerror) },
+        .{ .darwin_symbol = "_htonl", .linux_equiv = "libc:htonl", .status = .NATIVE_MAPPING, .address = @intFromPtr(&htonl) },
+        .{ .darwin_symbol = "_if_nameindex", .linux_equiv = "libc:if_nameindex", .status = .NATIVE_MAPPING, .address = @intFromPtr(&if_nameindex) },
+        .{ .darwin_symbol = "_sethostname", .linux_equiv = "libc:sethostname", .status = .NATIVE_MAPPING, .address = @intFromPtr(&sethostname) },
+        .{ .darwin_symbol = "_getnetbyname", .linux_equiv = "libc:getnetbyname", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getnetbyname) },
+        .{ .darwin_symbol = "_getnetbyaddr", .linux_equiv = "libc:getnetbyaddr", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getnetbyaddr) },
+        .{ .darwin_symbol = "_endservent", .linux_equiv = "libc:endservent", .status = .NATIVE_MAPPING, .address = @intFromPtr(&endservent) },
+        .{ .darwin_symbol = "_setservent", .linux_equiv = "libc:setservent", .status = .NATIVE_MAPPING, .address = @intFromPtr(&setservent) },
+        .{ .darwin_symbol = "_endprotoent", .linux_equiv = "libc:endprotoent", .status = .NATIVE_MAPPING, .address = @intFromPtr(&endprotoent) },
+        .{ .darwin_symbol = "_setprotoent", .linux_equiv = "libc:setprotoent", .status = .NATIVE_MAPPING, .address = @intFromPtr(&setprotoent) },
+        .{ .darwin_symbol = "_endnetent", .linux_equiv = "libc:endnetent", .status = .NATIVE_MAPPING, .address = @intFromPtr(&endnetent) },
+        .{ .darwin_symbol = "_setnetent", .linux_equiv = "libc:setnetent", .status = .NATIVE_MAPPING, .address = @intFromPtr(&setnetent) },
+        .{ .darwin_symbol = "_getservent", .linux_equiv = "libc:getservent", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getservent) },
+        .{ .darwin_symbol = "_getprotoent", .linux_equiv = "libc:getprotoent", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getprotoent) },
+        .{ .darwin_symbol = "_getnetent", .linux_equiv = "libc:getnetent", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getnetent) },
+        .{ .darwin_symbol = "_herror", .linux_equiv = "libc:herror", .status = .NATIVE_MAPPING, .address = @intFromPtr(&herror) },
+        .{ .darwin_symbol = "_if_freenameindex", .linux_equiv = "libc:if_freenameindex", .status = .NATIVE_MAPPING, .address = @intFromPtr(&if_freenameindex) },
+        .{ .darwin_symbol = "_if_nametoindex", .linux_equiv = "libc:if_nametoindex", .status = .NATIVE_MAPPING, .address = @intFromPtr(&if_nametoindex) },
+        .{ .darwin_symbol = "_if_indextoname", .linux_equiv = "libc:if_indextoname", .status = .NATIVE_MAPPING, .address = @intFromPtr(&if_indextoname) },
+        .{ .darwin_symbol = "_getifaddrs", .linux_equiv = "libc:getifaddrs", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getifaddrs) },
+        .{ .darwin_symbol = "_freeifaddrs", .linux_equiv = "libc:freeifaddrs", .status = .NATIVE_MAPPING, .address = @intFromPtr(&freeifaddrs) },
+        .{ .darwin_symbol = "_gai_strerror", .linux_equiv = "libc:gai_strerror", .status = .NATIVE_MAPPING, .address = @intFromPtr(&gai_strerror) },
+        .{ .darwin_symbol = "_htons", .linux_equiv = "libc:htons", .status = .NATIVE_MAPPING, .address = @intFromPtr(&htons) },
+        .{ .darwin_symbol = "_ntohl", .linux_equiv = "libc:ntohl", .status = .NATIVE_MAPPING, .address = @intFromPtr(&ntohl) },
+        .{ .darwin_symbol = "_ntohs", .linux_equiv = "libc:ntohs", .status = .NATIVE_MAPPING, .address = @intFromPtr(&ntohs) },
+        .{ .darwin_symbol = "_h_errno", .linux_equiv = "data:darwin_h_errno", .status = .REIMPLEMENTED, .address = @intFromPtr(&darwin_h_errno) },
+        .{ .darwin_symbol = "_posix_spawnattr_setbinpref_np", .linux_equiv = "stub:ok(x86_64 only)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_psattr_setbinpref) },
         .{ .darwin_symbol = "_endgrent", .linux_equiv = "libc:endgrent", .status = .NATIVE_MAPPING, .address = @intFromPtr(&endgrent) },
         .{ .darwin_symbol = "_setgrent", .linux_equiv = "libc:setgrent", .status = .NATIVE_MAPPING, .address = @intFromPtr(&setgrent) },
         .{ .darwin_symbol = "_getgrent", .linux_equiv = "libc:getgrent", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getgrent) },
@@ -5806,8 +6025,8 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_getcwd", .linux_equiv = "libc:getcwd", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getcwd) },
         .{ .darwin_symbol = "_chdir", .linux_equiv = "libc:chdir", .status = .NATIVE_MAPPING, .address = @intFromPtr(&chdir) },
         .{ .darwin_symbol = "_unlink", .linux_equiv = "libc:unlink", .status = .NATIVE_MAPPING, .address = @intFromPtr(&unlink) },
-        .{ .darwin_symbol = "_setenv", .linux_equiv = "libc:setenv", .status = .NATIVE_MAPPING, .address = @intFromPtr(&setenv) },
-        .{ .darwin_symbol = "_unsetenv", .linux_equiv = "libc:unsetenv", .status = .NATIVE_MAPPING, .address = @intFromPtr(&unsetenv) },
+        .{ .darwin_symbol = "_setenv", .linux_equiv = "reimplemented:guest env store", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_setenv) },
+        .{ .darwin_symbol = "_unsetenv", .linux_equiv = "reimplemented:guest env store", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_unsetenv) },
         .{ .darwin_symbol = "_usleep", .linux_equiv = "libc:usleep", .status = .NATIVE_MAPPING, .address = @intFromPtr(&usleep) },
         .{ .darwin_symbol = "_sleep", .linux_equiv = "libc:sleep", .status = .NATIVE_MAPPING, .address = @intFromPtr(&sleep) },
         .{ .darwin_symbol = "_arc4random", .linux_equiv = "linux:getrandom", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_arc4random) },
@@ -6122,8 +6341,7 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_strlcpy", .linux_equiv = "reimplemented:bsd", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_strlcpy) },
         .{ .darwin_symbol = "_strlcat", .linux_equiv = "reimplemented:bsd", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_strlcat) },
         .{ .darwin_symbol = "_uuid_generate", .linux_equiv = "reimplemented:uuid4", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_uuid_generate) },
-        .{ .darwin_symbol = "_vfork", .linux_equiv = "deny:ENOSYS", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_fork_denied) },
-        .{ .darwin_symbol = "_fork", .linux_equiv = "deny:ENOSYS", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_fork_denied) },
+        .{ .darwin_symbol = "_vfork", .linux_equiv = "deny:ENOSYS", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_vfork_denied) },
         .{ .darwin_symbol = "_uuid_unparse", .linux_equiv = "reimplemented:uuid", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_uuid_unparse) },
         .{ .darwin_symbol = "_uuid_unparse_lower", .linux_equiv = "reimplemented:uuid", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_uuid_unparse) },
         .{ .darwin_symbol = "_uuid_unparse_upper", .linux_equiv = "reimplemented:uuid", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_uuid_unparse_upper) },
@@ -6692,9 +6910,41 @@ fn shim_fsevent_stop(_: ?*anyopaque) callconv(.c) void {}
 
 extern "c" fn dladdr(addr: ?*const anyopaque, info: *anyopaque) c_int;
 
+const GuestImage = struct { path: [:0]const u8, base: usize, end: usize };
+var guest_images: [128]GuestImage = undefined;
+var guest_images_n: usize = 0;
+
+pub fn registerGuestImage(path: []const u8, base: usize, end: usize) void {
+    if (guest_images_n >= guest_images.len) return;
+    const copy = std.heap.c_allocator.dupeZ(u8, path) catch return;
+    guest_images[guest_images_n] = .{ .path = copy, .base = base, .end = end };
+    guest_images_n += 1;
+}
+
+const DlInfo = extern struct {
+    fname: ?[*:0]const u8,
+    fbase: ?*anyopaque,
+    sname: ?[*:0]const u8,
+    saddr: ?*anyopaque,
+};
+
 fn shim_dladdr(addr: ?*const anyopaque, info: ?*anyopaque) callconv(.c) c_int {
     record("_dladdr");
     const out = info orelse return 0;
+    const p = @intFromPtr(addr orelse {
+        const bytes: [*]u8 = @ptrCast(out);
+        @memset(bytes[0..32], 0);
+        return 0;
+    });
+    const di: *DlInfo = @ptrCast(@alignCast(out));
+    var i: usize = 0;
+    while (i < guest_images_n) : (i += 1) {
+        const img = guest_images[i];
+        if (p >= img.base and p < img.end) {
+            di.* = .{ .fname = img.path.ptr, .fbase = @ptrFromInt(img.base), .sname = null, .saddr = null };
+            return 1;
+        }
+    }
     if (dladdr(addr, out) != 0) return 1;
     const bytes: [*]u8 = @ptrCast(out);
     @memset(bytes[0..32], 0);
@@ -6847,8 +7097,235 @@ fn shim_clock_settime(_: c_int, _: ?*const anyopaque) callconv(.c) c_int {
     __errno_location().* = 1; // EPERM: a guest must not change host time
     return -1;
 }
+fn shim_vfork_denied() callconv(.c) c_int {
+    record("_vfork");
+    __errno_location().* = 38; // ENOSYS: vfork semantics (shared address space) are not emulated
+    return -1;
+}
+
 fn shim_settimeofday(_: ?*const anyopaque, _: ?*const anyopaque) callconv(.c) c_int {
     record("_settimeofday");
     __errno_location().* = 1;
     return -1;
+}
+
+// ---- BSD err(3) and posix_spawnattr_setbinpref_np (CPython startup) ----
+extern "c" fn vdprintf(fd: c_int, fmt: [*:0]const u8, ap: std.builtin.VaList) c_int;
+
+fn shim_err(eval_code: c_int, fmt: ?[*:0]const u8, ...) callconv(.c) noreturn {
+    record("_err");
+    var ap = @cVaStart();
+    if (fmt) |f| _ = vdprintf(2, f, ap);
+    @cVaEnd(&ap);
+    _ = write(2, "\n", 1);
+    std.os.linux.exit(eval_code);
+}
+
+fn shim_psattr_setbinpref(_: ?*anyopaque, count: usize, _: ?*const anyopaque, ocount: ?*usize) callconv(.c) c_int {
+    record("_posix_spawnattr_setbinpref_np");
+    // x86_64 only: every requested preference is accepted as-is.
+    if (ocount) |o| o.* = count;
+    return 0;
+}
+
+// Darwin exports h_errno as a plain int; glibc has only __h_errno_location.
+// The slot is a faithful address for binding; netdb error values are not yet
+// mirrored from the host's thread-local h_errno (documented approximation).
+var darwin_h_errno: c_int = 0;
+
+// compiler-rt helpers Darwin's libSystem exports. Zig lowers u128 division to
+// __udivti3, so the shim must not itself use u128 '/' (that would recurse):
+// implement shift-subtract directly.
+const U128Div = extern struct { q: u128, r: u128 };
+
+fn udivmodti(a: u128, b: u128) U128Div {
+    if (b == 0) return .{ .q = 0, .r = a };
+    if (a < b) return .{ .q = 0, .r = a };
+    var q: u128 = 0;
+    var r: u128 = 0;
+    var i: u7 = 127;
+    while (true) {
+        r = (r << 1) | @as(u128, @intCast((a >> i) & 1));
+        if (r >= b) {
+            r -= b;
+            q |= @as(u128, 1) << i;
+        }
+        if (i == 0) break;
+        i -= 1;
+    }
+    return .{ .q = q, .r = r };
+}
+
+fn shim_udivti3(a: u128, b: u128) callconv(.c) u128 {
+    record("___udivti3");
+    return udivmodti(a, b).q;
+}
+
+fn shim_umodti3(a: u128, b: u128) callconv(.c) u128 {
+    record("___umodti3");
+    return udivmodti(a, b).r;
+}
+
+fn shim_multi3(a: u128, b: u128) callconv(.c) u128 {
+    record("___multi3");
+    const a_lo: u64 = @truncate(a);
+    const a_hi: u64 = @truncate(a >> 64);
+    const b_lo: u64 = @truncate(b);
+    const b_hi: u64 = @truncate(b >> 64);
+    const p0: u128 = @as(u128, a_lo) * @as(u128, b_lo);
+    const mid: u128 = @as(u128, a_lo) * @as(u128, b_hi) +% @as(u128, a_hi) * @as(u128, b_lo);
+    return p0 +% (mid << 64);
+}
+
+fn shim_NSLibraryNameForModule(_: ?*anyopaque) callconv(.c) ?[*:0]const u8 {
+    record("_NSLibraryNameForModule");
+    var i: usize = 0;
+    while (i < guest_images_n) : (i += 1) {
+        const p = guest_images[i].path;
+        if (std.mem.indexOf(u8, p, "Python.framework/Versions/") != null and std.mem.endsWith(u8, p, "/Python")) {
+            return p.ptr;
+        }
+    }
+    return null;
+}
+
+// ---- CPython breadth: pty, wchar, file flags, Mach task stubs, sincos ----
+extern "c" fn copysign(x: f64, y: f64) f64;
+extern "c" fn fabs(x: f64) f64;
+extern "c" fn floor(x: f64) f64;
+extern "c" fn round(x: f64) f64;
+extern "c" fn fmin(x: f64, y: f64) f64;
+extern "c" fn fmax(x: f64, y: f64) f64;
+extern "c" fn nan(tag: ?[*:0]const u8) f64;
+extern "c" fn ilogb(x: f64) c_int;
+extern "c" fn scalbn(x: f64, n: c_int) f64;
+extern "c" fn inet_aton(cp: [*:0]const u8, inp: *anyopaque) c_int;
+extern "c" fn hstrerror(errnum: c_int) [*:0]const u8;
+extern "c" fn sethostname(name: [*:0]const u8, len: usize) c_int;
+extern "c" fn getnetbyname(name: [*:0]const u8) ?*anyopaque;
+extern "c" fn getnetbyaddr(net: u32, ntype: c_int) ?*anyopaque;
+extern "c" fn endservent() void;
+extern "c" fn setservent(stayopen: c_int) void;
+extern "c" fn endprotoent() void;
+extern "c" fn setprotoent(stayopen: c_int) void;
+extern "c" fn endnetent() void;
+extern "c" fn setnetent(stayopen: c_int) void;
+extern "c" fn getservent() ?*anyopaque;
+extern "c" fn getprotoent() ?*anyopaque;
+extern "c" fn getnetent() ?*anyopaque;
+extern "c" fn herror(s: [*:0]const u8) void;
+extern "c" fn if_nameindex() ?*anyopaque;
+extern "c" fn if_freenameindex(ptr: ?*anyopaque) void;
+extern "c" fn if_nametoindex(name: [*:0]const u8) c_uint;
+extern "c" fn freeifaddrs(ifa: ?*anyopaque) void;
+extern "c" fn gai_strerror(code: c_int) [*:0]const u8;
+extern "c" fn htonl(x: u32) u32;
+extern "c" fn htons(x: u16) u16;
+extern "c" fn ntohl(x: u32) u32;
+extern "c" fn ntohs(x: u16) u16;
+extern "c" fn nice(inc: c_int) c_int;
+extern "c" fn killpg(pgrp: c_int, sig: c_int) c_int;
+extern "c" fn lockf(fd: c_int, cmd: c_int, len: i64) c_int;
+extern "c" fn truncate(path: [*:0]const u8, len: i64) c_int;
+extern "c" fn ttyname_r(fd: c_int, buf: [*]u8, len: usize) c_int;
+extern "c" fn wait3(status: ?*c_int, options: c_int, rusage: ?*anyopaque) c_int;
+extern "c" fn getloadavg(loadavg: [*]f64, nelem: c_int) c_int;
+extern "c" fn setpgrp() c_int;
+extern "c" fn sched_get_priority_max(policy: c_int) c_int;
+extern "c" fn sched_get_priority_min(policy: c_int) c_int;
+extern "c" fn pthread_attr_setscope(attr: *anyopaque, scope: c_int) c_int;
+extern "c" fn forkpty(amaster: *c_int, name: ?[*]u8, termp: ?*const anyopaque, winp: ?*const anyopaque) c_int;
+extern "c" fn openpty(amaster: *c_int, aslave: *c_int, name: ?[*]u8, termp: ?*const anyopaque, winp: ?*const anyopaque) c_int;
+extern "c" fn login_tty(fd: c_int) c_int;
+extern "c" fn fstatvfs(fd: c_int, buf: *anyopaque) c_int;
+extern "c" fn wcschr(s: [*:0]const u32, c: u32) ?[*:0]u32;
+extern "c" fn wcscmp(a: [*:0]const u32, b: [*:0]const u32) c_int;
+extern "c" fn wcscoll(a: [*:0]const u32, b: [*:0]const u32) c_int;
+extern "c" fn wcscpy(dst: [*]u32, src: [*:0]const u32) [*]u32;
+extern "c" fn wcsftime(buf: [*]u32, max: usize, fmt: [*:0]const u32, tm: ?*const anyopaque) usize;
+extern "c" fn wcsncmp(a: [*:0]const u32, b: [*:0]const u32, n: usize) c_int;
+extern "c" fn wcsncpy(dst: [*]u32, src: [*:0]const u32, n: usize) [*]u32;
+extern "c" fn wcsrchr(s: [*:0]const u32, c: u32) ?[*:0]u32;
+extern "c" fn wcstok(s: ?[*:0]u32, delim: [*:0]const u32, save: ?*?[*:0]u32) ?[*:0]u32;
+extern "c" fn wcstol(s: [*:0]const u32, end: ?*?[*:0]u32, base: c_int) c_long;
+extern "c" fn wmemcmp(a: [*]const u32, b: [*]const u32, n: usize) c_int;
+extern "c" fn sigpending(set: *anyopaque) c_int;
+extern "c" fn sigwait(set: *const anyopaque, sig: *c_int) c_int;
+
+const Sincos = extern struct { s: f64, c: f64 };
+
+fn shim_sincos_stret(x: f64) callconv(.c) Sincos {
+    record("___sincos_stret");
+    return .{ .s = @sin(x), .c = @cos(x) };
+}
+
+fn shim_ctermid_r(buf: ?[*]u8) callconv(.c) ?[*:0]u8 {
+    record("_ctermid_r");
+    const t = "/dev/tty";
+    if (buf) |b| {
+        @memcpy(b[0..t.len], t);
+        b[t.len] = 0;
+        return @ptrCast(b);
+    }
+    return null;
+}
+
+fn shim_chflags(_: [*:0]const u8, _: u32) callconv(.c) c_int {
+    record("_chflags");
+    __errno_location().* = 95; // ENOTSUP
+    return -1;
+}
+fn shim_lchflags(_: [*:0]const u8, _: u32) callconv(.c) c_int {
+    record("_lchflags");
+    __errno_location().* = 95;
+    return -1;
+}
+
+fn shim_NSLookupAndBindSymbol(name: [*:0]const u8) callconv(.c) ?*anyopaque {
+    record("_NSLookupAndBindSymbol");
+    _ = std.mem.span(name);
+    // CPython's library_to_dict only checks for non-NULL and then asks for the
+    // module's library name; a sentinel symbol/module is enough.
+    return @ptrFromInt(1);
+}
+fn shim_NSModuleForSymbol(symbol: ?*anyopaque) callconv(.c) ?*anyopaque {
+    record("_NSModuleForSymbol");
+    return if (symbol != null) @ptrFromInt(2) else null;
+}
+fn shim_task_fail(_: c_int, _: ?*anyopaque) callconv(.c) c_int {
+    record("_task_*");
+    return 5; // KERN_FAILURE
+}
+fn shim_task_threads(_: c_int, _: ?*?*anyopaque, _: ?*c_uint) callconv(.c) c_int {
+    record("_task_threads");
+    return 5;
+}
+
+fn shim_sigpending(darwin_set: ?*u32) callconv(.c) c_int {
+    record("_sigpending");
+    var lx: [128]u8 align(8) = .{0} ** 128;
+    const rc = sigpending(@ptrCast(&lx));
+    if (rc == 0) {
+        if (darwin_set) |d| {
+            const s8: *const std.os.linux.sigset_t = @ptrCast(@alignCast(&lx));
+            d.* = linuxSigsetToDarwin(s8.*);
+        }
+    }
+    return rc;
+}
+
+fn shim_sigwait(darwin_set: ?*const u32, sig: ?*c_int) callconv(.c) c_int {
+    record("_sigwait");
+    var lx: [128]u8 align(8) = .{0} ** 128;
+    if (darwin_set) |d| {
+        const s8 = darwinSigsetToLinux(d.*);
+        const dst: *std.os.linux.sigset_t = @ptrCast(@alignCast(&lx));
+        dst.* = s8;
+    }
+    var out: c_int = 0;
+    const rc = sigwait(@ptrCast(&lx), &out);
+    if (rc == 0) {
+        if (sig) |sp| sp.* = linuxToDarwinSignal(out);
+    }
+    return rc;
 }

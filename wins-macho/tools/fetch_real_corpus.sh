@@ -47,6 +47,8 @@ BOTTLES=(
     "openssl/3|3.5.4.sonoma|65fc3dcb782c5a053442ecb99c25f0a0b3ea27a6572bddb968d762fd876db516|openssl-3.5.4.sonoma.tar.gz"
     "gh|2.53.0.sonoma|e3c6a77e05d868feedbc328f13c6d22a10f1cdc457b6a1c37494b8140897e26b|gh-2.53.0.sonoma.tar.gz"
     "coreutils|9.11.sonoma|8b7880f72dbbcebbeb2205dcd89c1b080c37348f4b88c0bae97ba27d7cd8ff9f|coreutils-9.11.sonoma.tar.gz"
+    "python/3.12|3.12.12.sonoma|e0c7ced51385e5775e1026da4a75d79496e6a7837b9f443ecd4849744dc871d3|python-3.12.12.sonoma.tar.gz"
+    "mpdecimal|4.0.1.sonoma|bc8fdd21107bda1c93c82f90f4adad05b85d6b7d175df10d0d566a23a7fd5ab5|mpdecimal-4.0.1.sonoma.tar.gz"
 )
 
 fetch_layer() { # formula digest-hex outfile
@@ -111,6 +113,8 @@ check "$PREFIX/gh/2.53.0/bin/gh"        9ee8fe3ef73d541b9b00a054f8b019bd359594f3
 check "$PREFIX/coreutils/9.11/bin/gls"        7e5135155ed9fcdeaa8a7b62f24337ee05fd7b936ef81308891530ac97023b5c
 check "$PREFIX/coreutils/9.11/bin/gcat"       8ac53bc707a2002be802e5bdb2e9966604149648ace6271075ac97c5bfdc861e
 check "$PREFIX/coreutils/9.11/bin/gsha256sum" 92ccbe44588d9a74411a8a9af33ec6a75beeb70549491db370084ac2de5487cd
+check "$PREFIX/python@3.12/3.12.12/Frameworks/Python.framework/Versions/3.12/bin/python3.12" c98763a0a326c3f2bfaac430dcc15037bc893b7eb763c335e5f8ef121f21183e
+check "$PREFIX/mpdecimal/4.0.1/lib/libmpdec.4.dylib" 8116b688dc447e8fe851d9b1a2a8f82d9d5974a17cc2d648e92bea1bc6ee5de3
 
 echo
 echo "corpus ready under $PREFIX"

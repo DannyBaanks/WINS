@@ -32,6 +32,13 @@ var rt_allocator: ?std.mem.Allocator = null;
 var rt_io: ?std.Io = null;
 var rt_lib_dirs: []const []const u8 = &.{};
 
+var main_dyld: ?*resolver.DyldContext = null;
+
+fn processFlatLookup(symbol: []const u8) ?usize {
+    const ctx = main_dyld orelse return null;
+    return ctx.lookupAnyImage(symbol);
+}
+
 fn rtDlopen(path: [*:0]const u8) callconv(.c) ?*anyopaque {
     const a = rt_allocator orelse return null;
     const io = rt_io orelse return null;
@@ -155,6 +162,8 @@ pub fn runTarget(allocator: std.mem.Allocator, io: std.Io, opts: RunOptions) !c_
     }
 
     var dyld = resolver.DyldContext.init(allocator, io, opts.target_path);
+    main_dyld = &dyld;
+    resolver.flat_lookup_hook = &processFlatLookup;
     dyld.lib_dirs = opts.lib_dirs;
     defer dyld.deinit();
 

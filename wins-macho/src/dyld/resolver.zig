@@ -41,6 +41,8 @@ pub const UnresolvedReport = struct {
     resolution_path: []const u8,
 };
 
+pub var flat_lookup_hook: ?*const fn ([]const u8) ?usize = null;
+
 pub const DyldContext = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -111,6 +113,7 @@ pub const DyldContext = struct {
 
     pub fn loadGraph(self: *DyldContext, main_img: image.MappedImage) !void {
         try self.images.append(self.allocator, main_img);
+        shims.registerGuestImage(main_img.path, main_img.actual_base, main_img.actual_base + main_img.total_vm_size);
         try self.ordinal_maps.append(self.allocator, &.{});
 
         var idx: usize = 0;
@@ -239,6 +242,7 @@ pub const DyldContext = struct {
                         const mapped_dep = try mapper.mapImage(self.allocator, resolved_path, parsed_dep);
                         const new_idx = self.images.items.len;
                         try self.images.append(self.allocator, mapped_dep);
+                        shims.registerGuestImage(mapped_dep.path, mapped_dep.actual_base, mapped_dep.actual_base + mapped_dep.total_vm_size);
                         try self.ordinal_maps.append(self.allocator, &.{});
                         ord_map[di] = .{ .kind = .LOCAL_MACHO, .image_index = new_idx, .name = resolved_path };
                         try self.deps.append(self.allocator, .{
@@ -292,6 +296,14 @@ pub const DyldContext = struct {
 
     pub fn runtimeSymbol(ctx: *DyldContext, symbol: []const u8) ?usize {
         return ctx.lookupInImageExports(0, symbol, 0);
+    }
+
+    /// Search every image of this context (flat-namespace fallback for bundles).
+    pub fn lookupAnyImage(self: *const DyldContext, symbol: []const u8) ?usize {
+        for (self.images.items, 0..) |_, li| {
+            if (self.lookupInImageExports(li, symbol, 0)) |addr| return addr;
+        }
+        return null;
     }
 
     fn lookupInImageExports(self: *const DyldContext, img_idx: usize, symbol: []const u8, depth: usize) ?usize {
@@ -685,6 +697,18 @@ pub const DyldContext = struct {
                         status = .NATIVE_MAPPING;
                         linux_equiv = "macho:flat_lookup";
                         break;
+                    }
+                }
+            }
+            if (resolved_addr == null) {
+                // A dlopen'ed bundle with a flat namespace resolves against the
+                // whole process image list, not just its own context.
+                if (flat_lookup_hook) |hook| {
+                    if (hook(symbol)) |addr| {
+                        resolved_addr = addr;
+                        provider_name = "process_flat";
+                        status = .NATIVE_MAPPING;
+                        linux_equiv = "macho:process_flat";
                     }
                 }
             }

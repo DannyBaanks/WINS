@@ -578,6 +578,29 @@ else
     echo "SKIP  diff-fuzz (no Linux sqlite3 oracle)"
 fi
 
+# 27. CPython 3.12: framework stub re-exec (SETEXEC), flat-namespace extension
+#     bundles, guest env store, stdlib breadth, guest OpenSSL from the bottle.
+PY="$CORPUS/python@3.12/3.12.12/Frameworks/Python.framework/Versions/3.12/bin/python3.12"
+if [ -x "$PY" ]; then
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PY" --version 2>/dev/null | head -1)"
+    case "$out" in
+        "Python 3.12.12"*) ok "python --version: $out" ;;
+        *)                 bad "python --version: $out" ;;
+    esac
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PY" -c 'print(6*7)' 2>/dev/null | tail -1)"
+    if [ "$out" = "42" ]; then ok "python -c print(6*7)"; else bad "python arith: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PY" -c 'import json,hashlib,sqlite3,decimal; print(json.dumps({"a":1}), hashlib.sha256(b"x").hexdigest()[:8], sqlite3.connect(":memory:").execute("select 1+1").fetchone()[0], decimal.Decimal("1.5")*2)' 2>/dev/null | tail -1)"
+    if [ "$out" = '{"a": 1} 2d711642 2 3.0' ]; then ok "python stdlib: json/hashlib/sqlite3/decimal"; else bad "python stdlib: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PY" -c 'import ssl; v=ssl.OPENSSL_VERSION.split(); print(v[0], v[1])' 2>/dev/null | tail -1)"
+    if [ "$out" = "OpenSSL 3.5.4" ]; then ok "python ssl uses bottle OpenSSL $out"; else bad "python ssl: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PY" -c 'import subprocess; print(subprocess.run(["echo","hi"],capture_output=True,text=True).stdout.strip())' 2>/dev/null | tail -1)"
+    if [ "$out" = "hi" ]; then ok "python subprocess (fork+exec)"; else bad "python subprocess: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PY" -c 'import socket; print(socket.gethostname())' 2>/dev/null | tail -1)"
+    if [ -n "$out" ]; then ok "python socket gethostname=$out"; else bad "python socket: empty"; fi
+else
+    echo "SKIP  python (not in corpus)"
+fi
+
 echo
 if [ "$fails" -ne 0 ]; then echo "GATE FAILED ($fails)"; exit 1; fi
 echo "GATE PASSED"
