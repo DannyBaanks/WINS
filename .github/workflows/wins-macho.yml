@@ -27,17 +27,6 @@ jobs:
           sudo apt-get install -y --no-install-recommends sqlite3 curl python3 ca-certificates \
             libssh2-1t64 libldap2 libsasl2-2 libpsl5t64 libgssapi-krb5-2 libidn2-0 libunistring5
 
-      # Go 1.26 caches the __error pointer in m.errnoAddr and reads errno
-      # directly after every libc call; the loader's errno translation is
-      # copy-and-clear at __error, so 1.26-built darwin binaries panic in
-      # bufio ("negative count from Read"). Go <= 1.25 calls __error after each
-      # failure and works. Pin the gate until per-call errno sync lands.
-      - name: Install Go 1.25 (errno ABI; see docs/GAP_2026-12-02.md)
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.25.5'
-          cache: false
-
       - name: Build and unit tests
         working-directory: wins-macho
         run: zig build && zig build test

@@ -273,12 +273,14 @@ if command -v go >/dev/null; then
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -313,7 +315,19 @@ func main() {
 		body = string(bb)
 	}
 	srv.Close()
-	fmt.Printf("go file=%s http=%s\n", string(b), body)
+
+	// errno ABI: Go 1.26 reads *__error() directly from m.errnoAddr. A
+	// refused connect (SO_ERROR value) and a missing file must carry the
+	// Darwin numbers through the shims.
+	ln2, _ := net.Listen("tcp", "127.0.0.1:0")
+	addr2 := ln2.Addr().String()
+	ln2.Close()
+	_, derr := net.DialTimeout("tcp", addr2, 2*time.Second)
+	refused := errors.Is(derr, syscall.ECONNREFUSED)
+	_, oerr := os.Open("/definitely-missing")
+	enoent := errors.Is(oerr, syscall.ENOENT)
+
+	fmt.Printf("go file=%s http=%s refused=%v enoent=%v\n", string(b), body, refused, enoent)
 }
 GEOF
     echo "INFO  go toolchain: $(go version 2>/dev/null)"
@@ -323,8 +337,8 @@ GEOF
         out="$(timeout 30 "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$GD/gprog" 2>&1)"
         go_rc=$?
         set -e
-        if [ "$go_rc" -eq 0 ] && [ "$out" = "go file=hola http=pong" ]; then
-            ok "go: goroutines+file+net/http=$out"
+        if [ "$go_rc" -eq 0 ] && [ "$out" = "go file=hola http=pong refused=true enoent=true" ]; then
+            ok "go: goroutines+file+net/http+errno=$out"
         else
             bad "go runtime rc=$go_rc: $(echo "$out" | head -3 | tr '\n' ' ')"
             # One-shot diagnosis: every import the freshly built binary misses.
