@@ -53,6 +53,7 @@ const Registration = struct {
     events: u32 = 0,
     oneshot: bool = false,
     udata: ?*anyopaque = null,
+    live: bool = false, // currently present in the kernel epoll set
 };
 
 const KqState = struct {
@@ -76,6 +77,11 @@ fn freeReg() ?*Registration {
     return null;
 }
 
+fn epollErr(rc: usize) i32 {
+    const sres: isize = @bitCast(rc);
+    return if (sres < 0) @intCast(-sres) else 0;
+}
+
 fn apply(fd: i32, want: u32, add: bool, udata: ?*anyopaque) void {
     _ = pthread_mutex_lock(&state_mutex);
     defer _ = pthread_mutex_unlock(&state_mutex);
@@ -86,21 +92,46 @@ fn apply(fd: i32, want: u32, add: bool, udata: ?*anyopaque) void {
             reg.?.fd = fd;
             reg.?.events = 0;
             reg.?.oneshot = false;
-            if ((want & EPOLLONESHOT) != 0) reg.?.oneshot = true;
+            reg.?.udata = null;
+            reg.?.live = false;
         }
         if (udata != null) reg.?.udata = udata;
-        reg.?.events |= want & ~@as(u32, EPOLLONESHOT);
+        if ((want & EPOLLONESHOT) != 0) reg.?.oneshot = true;
+        const mask = want & ~@as(u32, EPOLLONESHOT);
+        reg.?.events |= mask;
         var ev = linux.epoll_event{ .events = reg.?.events, .data = .{ .fd = fd } };
-        const op = if (reg.?.events == (want & ~@as(u32, EPOLLONESHOT))) EPOLL_CTL_ADD else EPOLL_CTL_MOD;
-        _ = linux.epoll_ctl(@intCast(kq_fd), op, fd, &ev);
+        // The fd may be new, previously registered, or reused after close; try
+        // the operation the bookkeeping suggests and fall back on the errno.
+        if (!reg.?.live) {
+            const rc = linux.epoll_ctl(@intCast(kq_fd), EPOLL_CTL_ADD, fd, &ev);
+            if (epollErr(rc) == 0) {
+                reg.?.live = true;
+            } else if (epollErr(rc) == 17) { // EEXIST
+                const rc2 = linux.epoll_ctl(@intCast(kq_fd), EPOLL_CTL_MOD, fd, &ev);
+                if (epollErr(rc2) == 0) reg.?.live = true;
+            }
+        } else {
+            const rc = linux.epoll_ctl(@intCast(kq_fd), EPOLL_CTL_MOD, fd, &ev);
+            if (epollErr(rc) == 0) {
+                reg.?.live = true;
+            } else if (epollErr(rc) == 2) { // ENOENT: stale bookkeeping
+                const rc2 = linux.epoll_ctl(@intCast(kq_fd), EPOLL_CTL_ADD, fd, &ev);
+                if (epollErr(rc2) == 0) reg.?.live = true;
+            }
+        }
     } else if (reg) |r| {
         r.events &= ~want;
         if (r.events == 0) {
-            _ = linux.epoll_ctl(@intCast(kq_fd), EPOLL_CTL_DEL, fd, null);
+            if (r.live) _ = linux.epoll_ctl(@intCast(kq_fd), EPOLL_CTL_DEL, fd, null);
+            r.live = false;
             r.fd = -1;
-        } else {
+        } else if (r.live) {
             var ev = linux.epoll_event{ .events = r.events, .data = .{ .fd = fd } };
-            _ = linux.epoll_ctl(@intCast(kq_fd), EPOLL_CTL_MOD, fd, &ev);
+            const rc = linux.epoll_ctl(@intCast(kq_fd), EPOLL_CTL_MOD, fd, &ev);
+            if (epollErr(rc) != 0) {
+                const rc2 = linux.epoll_ctl(@intCast(kq_fd), EPOLL_CTL_ADD, fd, &ev);
+                if (epollErr(rc2) == 0) r.live = true;
+            }
         }
     }
 }
@@ -182,7 +213,9 @@ pub fn kevent(
             }
             var ev = want.?;
             if ((ch.flags & EV_ONESHOT) != 0) ev |= EPOLLONESHOT;
-            if ((ch.flags & EV_CLEAR) != 0) ev |= EPOLLET;
+            // Level-triggered on purpose: kqueue is level-triggered, and EPOLLET
+            // loses readiness that happens between connect() and EPOLL_CTL_ADD
+            // (Go re-dials then waits forever on a writable socket).
             apply(@intCast(ch.ident), ev, (ch.flags & EV_ADD) != 0, ch.udata);
         }
     }

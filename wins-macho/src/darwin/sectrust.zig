@@ -32,6 +32,7 @@ const Fns = struct {
     X509_VERIFY_PARAM_set1_host: *const fn (?*anyopaque, [*:0]const u8, usize) callconv(.c) c_int,
     X509_verify_cert: *const fn (?*anyopaque) callconv(.c) c_int,
     X509_STORE_CTX_get1_chain: *const fn (?*anyopaque) callconv(.c) ?*anyopaque,
+    ERR_clear_error: *const fn () callconv(.c) void,
 };
 
 var fns_opt: ?Fns = null;
@@ -54,8 +55,84 @@ const TrustState = struct {
     certs: std.ArrayListUnmanaged([]u8) = .empty,
     host: []u8 = &.{},
     chain: std.ArrayListUnmanaged([]u8) = .empty,
-    chain_refs: std.ArrayListUnmanaged(*anyopaque) = .empty,
+    chain_cf: std.ArrayListUnmanaged(?*anyopaque) = .empty,
 };
+
+var states: std.ArrayListUnmanaged(usize) = .empty;
+var created: usize = 0;
+var freed: usize = 0;
+var reg_mutex: [64]u8 align(8) = .{0} ** 64;
+extern "c" fn pthread_mutex_lock(m: *anyopaque) c_int;
+extern "c" fn pthread_mutex_unlock(m: *anyopaque) c_int;
+
+fn regAdd(p: usize) void {
+    _ = pthread_mutex_lock(&reg_mutex);
+    defer _ = pthread_mutex_unlock(&reg_mutex);
+    states.append(std.heap.c_allocator, p) catch {};
+}
+
+fn regRemove(p: usize) bool {
+    _ = pthread_mutex_lock(&reg_mutex);
+    defer _ = pthread_mutex_unlock(&reg_mutex);
+    for (states.items, 0..) |v, i| {
+        if (v == p) {
+            _ = states.orderedRemove(i);
+            return true;
+        }
+    }
+    return false;
+}
+
+fn onDataRelease(bytes: [*]u8, len: usize) callconv(.c) void {
+    if (len != @sizeOf(usize)) return;
+    const ptr = std.mem.readInt(usize, bytes[0..@sizeOf(usize)], .little);
+    if (ptr == 0 or !regRemove(ptr)) return;
+    const st: *TrustState = @ptrFromInt(ptr);
+    freed += 1;
+    if (std.c.getenv("WINS_MACHO_SECTRUST_LOG") != null) {
+        std.debug.print("[sectrust] trust freed={d} created={d}\n", .{ freed, created });
+    }
+    for (st.chain_cf.items) |c| {
+        if (c) |obj| cf.release(obj);
+    }
+    for (st.chain.items) |d| std.heap.c_allocator.free(d);
+    for (st.certs.items) |d| std.heap.c_allocator.free(d);
+    if (st.host.len > 0) std.heap.c_allocator.free(st.host);
+    st.chain_cf.deinit(std.heap.c_allocator);
+    st.chain.deinit(std.heap.c_allocator);
+    st.certs.deinit(std.heap.c_allocator);
+    std.heap.c_allocator.destroy(st);
+}
+
+var hook_set = false;
+fn ensureHook() void {
+    if (hook_set) return;
+    cf.data_release_hook = &onDataRelease;
+    hook_set = true;
+}
+
+var ca_store: ?*anyopaque = null;
+var ca_mutex: [64]u8 align(8) = .{0} ** 64;
+
+fn caStore() ?*anyopaque {
+    const f = fns() orelse return null;
+    _ = pthread_mutex_lock(&ca_mutex);
+    defer _ = pthread_mutex_unlock(&ca_mutex);
+    if (ca_store) |s| return s;
+    const store = f.X509_STORE_new() orelse return null;
+    const ca_file: [*:0]const u8 = blk: {
+        if (std.c.getenv("SSL_CERT_FILE")) |pth| {
+            if (std.mem.len(pth) > 0) break :blk pth;
+        }
+        break :blk "/etc/ssl/certs/ca-certificates.crt";
+    };
+    _ = f.X509_STORE_load_locations(store, ca_file, "/etc/ssl/certs");
+    if (std.c.getenv("WINS_MACHO_SECTRUST_LOG") != null) {
+        std.debug.print("[sectrust] CA store built (cached from now on)\n", .{});
+    }
+    ca_store = store;
+    return store;
+}
 
 fn dataBytes(p: ?*anyopaque) []const u8 {
     const b = cf.dataGetBytePtr(p) orelse return &.{};
@@ -80,9 +157,9 @@ pub fn certCreate(data: ?*anyopaque) ?*anyopaque {
     var out: ?*anyopaque = null;
     const x = f.d2i_X509(&out, &p, @intCast(der.len)) orelse return null;
     f.X509_free(x);
-    const copy = std.heap.c_allocator.dupe(u8, der) catch return null;
-    defer std.heap.c_allocator.free(copy);
-    const obj = cf.dataCreate(copy.ptr, copy.len) orelse return null;
+    // CFData copies the bytes; keep one extra reference for the caller (Go
+    // never CFReleases a certificate it created, only the array that holds it).
+    const obj = cf.dataCreate(der.ptr, der.len) orelse return null;
     _ = cf.retain(obj);
     return obj;
 }
@@ -107,6 +184,7 @@ pub fn policyCreateSSL(_: c_int, host: ?*anyopaque) ?*anyopaque {
 pub fn trustCreate(certs: ?*anyopaque, policies: ?*anyopaque, out: ?*?*anyopaque) c_int {
     if (out == null) return -50; // errSecParam
     out.?.* = null;
+    ensureHook();
     const st = std.heap.c_allocator.create(TrustState) catch return -108;
     st.* = .{};
     const count = cf.arrayGetCount(certs);
@@ -122,6 +200,11 @@ pub fn trustCreate(certs: ?*anyopaque, policies: ?*anyopaque, out: ?*?*anyopaque
         const host = dataBytes(cf.arrayGetValueAtIndex(policies, 0));
         if (host.len > 0) st.host = std.heap.c_allocator.dupe(u8, host) catch &.{};
     }
+    created += 1;
+    if (std.c.getenv("WINS_MACHO_SECTRUST_LOG") != null) {
+        std.debug.print("[sectrust] trust created={d} freed={d} certs={d}\n", .{ created, freed, st.certs.items.len });
+    }
+    regAdd(@intFromPtr(st));
     const ptr_bytes = std.mem.asBytes(&@as(usize, @intFromPtr(st)));
     const obj = cf.dataCreate(ptr_bytes.ptr, ptr_bytes.len) orelse return -108;
     out.?.* = obj;
@@ -156,20 +239,11 @@ pub fn trustEvaluate(trust: ?*anyopaque, err_out: ?*?*anyopaque) c_int {
         _ = f.@"OPENSSL_sk_push"(sk, x);
     }
 
-    const store = f.X509_STORE_new();
-    if (store == null) {
+    const store = caStore() orelse {
         f.@"OPENSSL_sk_free"(sk);
         f.X509_free(leaf);
         return 0;
-    }
-    const ca_file: [*:0]const u8 = blk: {
-        if (std.c.getenv("SSL_CERT_FILE")) |p| {
-            if (std.mem.len(p) > 0) break :blk p;
-        }
-        break :blk "/etc/ssl/certs/ca-certificates.crt";
     };
-    _ = f.X509_STORE_load_locations(store, ca_file, "/etc/ssl/certs");
-
     const ctx = f.X509_STORE_CTX_new();
     var ok = false;
     if (ctx != null and f.X509_STORE_CTX_init(ctx, store, leaf, sk) == 1) {
@@ -204,7 +278,7 @@ pub fn trustEvaluate(trust: ?*anyopaque, err_out: ?*?*anyopaque) c_int {
         }
     }
     if (ctx != null) f.X509_STORE_CTX_free(ctx);
-    f.X509_STORE_free(store);
+    f.ERR_clear_error();
     f.@"OPENSSL_sk_free"(sk);
     f.X509_free(leaf);
     return if (ok) 1 else 0;
@@ -219,11 +293,15 @@ pub fn trustCertCount(trust: ?*anyopaque) c_long {
 pub fn trustCertAt(trust: ?*anyopaque, idx: c_long) ?*anyopaque {
     const st = stateOf(trust) orelse return null;
     const i: usize = @intCast(idx);
-    const der: []const u8 = if (st.chain.items.len > 0)
-        (if (i < st.chain.items.len) st.chain.items[i] else return null)
-    else
-        (if (i < st.certs.items.len) st.certs.items[i] else return null);
-    return cf.dataCreate(der.ptr, der.len);
+    const use_chain = st.chain.items.len > 0;
+    const count = if (use_chain) st.chain.items.len else st.certs.items.len;
+    if (i >= count) return null;
+    while (st.chain_cf.items.len <= i) st.chain_cf.append(std.heap.c_allocator, null) catch return null;
+    if (st.chain_cf.items[i]) |cached| return cached;
+    const der = if (use_chain) st.chain.items[i] else st.certs.items[i];
+    const obj = cf.dataCreate(der.ptr, der.len) orelse return null;
+    st.chain_cf.items[i] = obj;
+    return obj;
 }
 
 pub fn certGetTypeID() usize {

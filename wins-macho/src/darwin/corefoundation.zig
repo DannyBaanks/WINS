@@ -139,6 +139,8 @@ pub fn retain(p: ?*anyopaque) ?*anyopaque {
     return p;
 }
 
+pub var data_release_hook: ?*const fn (bytes: [*]u8, len: usize) callconv(.c) void = null;
+
 pub fn release(p: ?*anyopaque) void {
     const o = asObject(p) orelse return;
     if (o.refs > 1) {
@@ -168,6 +170,7 @@ pub fn release(p: ?*anyopaque) void {
         },
         .data => {
             const d: *CFData = @ptrCast(@alignCast(o));
+            if (data_release_hook) |hook| hook(d.bytes.ptr, d.bytes.len);
             std.heap.c_allocator.free(d.bytes);
             std.heap.c_allocator.destroy(d);
         },

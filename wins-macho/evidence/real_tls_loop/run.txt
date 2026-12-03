@@ -1,0 +1,26 @@
+# Repeated Go HTTPS handshakes under WINS-MachO (raw)
+# date: 2026-12-02T19:58:28-06:00
+# client: gleak, DisableKeepAlives=true (one fresh TLS handshake per request)
+
+## native Linux baseline (no loader)
+n=1  maxrss_kb=9816
+n=30 maxrss_kb=11048   (+1.2MB total, ~41KB/handshake of Go runtime)
+
+## under the loader (GOMAXPROCS=1)
+n=10  maxrss_kb=31488
+n=30  maxrss_kb=34340
+n=60  maxrss_kb=35692
+n=120 maxrss_kb=37976   (growth flattens: no per-handshake loader leak)
+
+## before the kqueue fix
+# the second dial hung forever in netFD.connect/waitWrite: EPOL-based kevent
+# registered with EPOLLET and ignored EEXIST/ENOENT on ADD/MOD, so a new
+# fd that reused a stale bookkeeping slot was never armed.
+
+## after
+# level-triggered epoll + ADD/MOD fallback on EEXIST/ENOENT; CA store cached
+# once; TrustState freed through the CFData release hook.
+
+## sanity
+status=200 len=577
+Avoid administrative distraction.
