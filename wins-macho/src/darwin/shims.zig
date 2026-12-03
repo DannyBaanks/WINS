@@ -212,7 +212,6 @@ extern "c" fn remove(path: [*:0]const u8) c_int;
 extern "c" fn strdup(s: [*:0]const u8) ?[*:0]u8;
 extern "c" fn strcat(dst: [*]u8, src: [*:0]const u8) [*]u8;
 extern "c" fn strtol(nptr: [*:0]const u8, endptr: ?*[*:0]u8, base: c_int) c_long;
-extern "c" fn strtod(nptr: [*:0]const u8, endptr: ?*[*:0]u8) f64;
 extern "c" fn strspn(s: [*:0]const u8, accept: [*:0]const u8) usize;
 extern "c" fn strerror(errnum: c_int) [*:0]u8;
 extern "c" fn memmem(haystack: *const anyopaque, haystacklen: usize, needle: *const anyopaque, needlelen: usize) ?*const anyopaque;
@@ -286,7 +285,6 @@ extern "c" fn getdents64(fd: c_int, dirp: ?*anyopaque, count: usize) isize;
 extern "c" fn fchmodat(dirfd: c_int, path: [*:0]const u8, mode: c_uint, flags: c_int) c_int;
 extern "c" fn linkat(olddirfd: c_int, oldpath: [*:0]const u8, newdirfd: c_int, newpath: [*:0]const u8, flags: c_int) c_int;
 extern "c" fn mkdirat(dirfd: c_int, path: [*:0]const u8, mode: c_uint) c_int;
-extern "c" fn renameat(olddirfd: c_int, oldpath: [*:0]const u8, newdirfd: c_int, newpath: [*:0]const u8) c_int;
 extern "c" fn symlinkat(target: [*:0]const u8, newdirfd: c_int, linkpath: [*:0]const u8) c_int;
 extern "c" fn fchownat(dirfd: c_int, path: [*:0]const u8, owner: u32, group: u32, flags: c_int) c_int;
 extern "c" fn preadv(fd: c_int, iov: ?*const anyopaque, iovcnt: c_int, offset: i64) isize;
@@ -430,6 +428,26 @@ extern "c" fn vsyslog(priority: c_int, fmt: [*:0]const u8, ap: std.builtin.VaLis
 extern "c" fn alarm(seconds: c_uint) c_uint;
 extern "c" fn getpagesize() c_int;
 extern "c" fn getpgid(pid: c_int) c_int;
+extern "c" fn strtod(nptr: [*:0]const u8, endptr: ?*[*:0]u8) f64;
+extern "c" fn renameat(olddirfd: c_int, oldpath: [*:0]const u8, newdirfd: c_int, newpath: [*:0]const u8) c_int;
+extern "c" fn strtof(nptr: [*:0]const u8, endptr: ?*[*:0]u8) f32;
+extern "c" fn gethostid() c_long;
+extern "c" fn getpriority(which: c_int, who: u32) c_int;
+extern "c" fn mknod(path: [*:0]const u8, mode: u32, dev: u64) c_int;
+extern "c" fn sigsuspend(mask: *const std.os.linux.sigset_t) c_int;
+extern "c" fn endgrent() void;
+extern "c" fn setgrent() void;
+extern "c" fn getgrent() ?*anyopaque;
+extern "c" fn endutxent() void;
+extern "c" fn setutxent() void;
+extern "c" fn getutxent() ?*anyopaque;
+extern "c" fn utmpxname(file: [*:0]const u8) c_int;
+extern "c" fn mkfifo(path: [*:0]const u8, mode: u32) c_int;
+extern "c" fn mkfifoat(dirfd: c_int, path: [*:0]const u8, mode: u32) c_int;
+extern "c" fn mknodat(dirfd: c_int, path: [*:0]const u8, mode: u32, dev: u64) c_int;
+extern "c" fn lchown(path: [*:0]const u8, uid: u32, gid: u32) c_int;
+extern "c" fn sync() void;
+extern "c" fn strtold(nptr: [*:0]const u8, endptr: ?*[*:0]u8) c_longdouble;
 extern "c" fn getgrnam(name: [*:0]const u8) ?*anyopaque;
 extern "c" fn getppid() c_int;
 extern "c" fn link(oldpath: [*:0]const u8, newpath: [*:0]const u8) c_int;
@@ -1051,6 +1069,8 @@ pub var guest_env: ?[*:null]const ?[*:0]const u8 = null;
 
 pub fn setGuestEnv(envp: [*c]const [*c]const u8) void {
     guest_env = @ptrCast(envp);
+    guest_environ_var = @ptrCast(envp);
+    ns_environ_storage = @ptrCast(envp);
 }
 
 fn shim_getenv(name: [*:0]const u8) callconv(.c) ?[*:0]u8 {
@@ -1482,7 +1502,6 @@ var ns_environ_storage: [*c]const [*c]const u8 = null;
 
 fn shim_NSGetEnviron() callconv(.c) *[*c]const [*c]const u8 {
     record("__NSGetEnviron");
-    ns_environ_storage = environ;
     return &ns_environ_storage;
 }
 
@@ -4849,6 +4868,7 @@ const native_lib_mappings = [_]NativeLibMapping{
     .{ .macho_base = "libxml2.2.dylib", .linux_so = "libxml2.so.2" },
     .{ .macho_base = "libncurses.5.4.dylib", .linux_so = "libncurses.so.6" },
     .{ .macho_base = "libexpat.1.dylib", .linux_so = "libexpat.so.1" },
+    .{ .macho_base = "libgmp.10.dylib", .linux_so = "libgmp.so.10" },
     // OpenSSL 3 is cross-platform at the symbol level; both sides use 3.x.
     .{ .macho_base = "libssl.3.dylib", .linux_so = "libssl.so.3" },
     .{ .macho_base = "libcrypto.3.dylib", .linux_so = "libcrypto.so.3" },
@@ -4863,7 +4883,7 @@ const native_lib_mappings = [_]NativeLibMapping{
     .{ .macho_base = "libgssapi_krb5.2.dylib", .linux_so = "libgssapi_krb5.so.2" },
 };
 
-var native_lib_handles: [native_lib_mappings.len]?*anyopaque = .{ null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null };
+var native_lib_handles: [native_lib_mappings.len]?*anyopaque = .{ null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null };
 
 pub fn nativeLinuxLibraryForDylib(dylib_path: []const u8) ?[*:0]const u8 {
     const base = std.fs.path.basename(dylib_path);
@@ -5197,8 +5217,34 @@ pub fn shim_getpwuid(uid: u32) callconv(.c) ?*DarwinPasswd {
 
 fn shim_nl_langinfo(item: c_int) callconv(.c) [*:0]u8 {
     record("_nl_langinfo");
-    // Darwin CODESET == 0; Linux glibc _NL_CTYPE_CODESET_NAME == 14
-    const linux_item: c_int = if (item == 0) 14 else item;
+    // Darwin and glibc use different numeric indices for the same names.
+    // Darwin: CODESET 0, D_T_FMT 1, ... DAY_1..7 7..13, ABDAY_1..7 14..20,
+    // MON_1..12 21..32, ABMON_1..12 33..44, ERA 45.., RADIXCHAR 50,
+    // THOUSEP 51, YESEXPR 52, NOEXPR 53, CRNCYSTR 56 (glibc values measured).
+    const linux_item: c_int = switch (item) {
+        0 => 14, // CODESET
+        1 => 131112, // D_T_FMT
+        2 => 131113, // D_FMT
+        3 => 131114, // T_FMT
+        4 => 131115, // T_FMT_AMPM
+        5 => 131110, // AM_STR
+        6 => 131111, // PM_STR
+        7...13 => 131079 + (item - 7), // DAY_1..7
+        14...20 => 131072 + (item - 14), // ABDAY_1..7
+        21...32 => 131098 + (item - 21), // MON_1..12
+        33...44 => 131086 + (item - 33), // ABMON_1..12
+        45 => 131116, // ERA
+        46 => 131118, // ERA_D_FMT
+        47 => 131120, // ERA_D_T_FMT
+        48 => 131121, // ERA_T_FMT
+        49 => 131119, // ALT_DIGITS
+        50 => 65536, // RADIXCHAR
+        51 => 65537, // THOUSEP
+        52 => 327680, // YESEXPR
+        53 => 327681, // NOEXPR
+        56 => 262159, // CRNCYSTR
+        else => item,
+    };
     return nl_langinfo(linux_item);
 }
 
@@ -5485,6 +5531,36 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_getpgid", .linux_equiv = "libc:getpgid", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getpgid) },
         .{ .darwin_symbol = "_getppid", .linux_equiv = "libc:getppid", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getppid) },
         .{ .darwin_symbol = "_getgrnam", .linux_equiv = "libc:getgrnam", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getgrnam) },
+        .{ .darwin_symbol = "_strmode", .linux_equiv = "reimplemented:BSD strmode", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_strmode) },
+        .{ .darwin_symbol = "_strtold", .linux_equiv = "libc:strtold", .status = .NATIVE_MAPPING, .address = @intFromPtr(&strtold) },
+        .{ .darwin_symbol = "_strtof", .linux_equiv = "libc:strtof", .status = .NATIVE_MAPPING, .address = @intFromPtr(&strtof) },
+        .{ .darwin_symbol = "_gethostid", .linux_equiv = "libc:gethostid", .status = .NATIVE_MAPPING, .address = @intFromPtr(&gethostid) },
+        .{ .darwin_symbol = "_getpriority", .linux_equiv = "libc:getpriority", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getpriority) },
+        .{ .darwin_symbol = "___extendhfsf2", .linux_equiv = "reimplemented:f16->f32", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_extendhfsf2) },
+        .{ .darwin_symbol = "_clock_settime", .linux_equiv = "stub:EPERM", .status = .THIN_SHIM, .address = @intFromPtr(&shim_clock_settime) },
+        .{ .darwin_symbol = "_settimeofday", .linux_equiv = "stub:EPERM", .status = .THIN_SHIM, .address = @intFromPtr(&shim_settimeofday) },
+        .{ .darwin_symbol = "_endgrent", .linux_equiv = "libc:endgrent", .status = .NATIVE_MAPPING, .address = @intFromPtr(&endgrent) },
+        .{ .darwin_symbol = "_setgrent", .linux_equiv = "libc:setgrent", .status = .NATIVE_MAPPING, .address = @intFromPtr(&setgrent) },
+        .{ .darwin_symbol = "_getgrent", .linux_equiv = "libc:getgrent", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getgrent) },
+        .{ .darwin_symbol = "_endutxent", .linux_equiv = "libc:endutxent", .status = .NATIVE_MAPPING, .address = @intFromPtr(&endutxent) },
+        .{ .darwin_symbol = "_setutxent", .linux_equiv = "libc:setutxent", .status = .NATIVE_MAPPING, .address = @intFromPtr(&setutxent) },
+        .{ .darwin_symbol = "_getutxent", .linux_equiv = "libc:getutxent", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getutxent) },
+        .{ .darwin_symbol = "_utmpxname", .linux_equiv = "libc:utmpxname", .status = .NATIVE_MAPPING, .address = @intFromPtr(&utmpxname) },
+        .{ .darwin_symbol = "_mkfifo", .linux_equiv = "libc:mkfifo", .status = .NATIVE_MAPPING, .address = @intFromPtr(&mkfifo) },
+        .{ .darwin_symbol = "_mkfifoat", .linux_equiv = "libc:mkfifoat", .status = .NATIVE_MAPPING, .address = @intFromPtr(&mkfifoat) },
+        .{ .darwin_symbol = "_mknodat", .linux_equiv = "libc:mknodat", .status = .NATIVE_MAPPING, .address = @intFromPtr(&mknodat) },
+        .{ .darwin_symbol = "_mknod", .linux_equiv = "libc:mknod", .status = .NATIVE_MAPPING, .address = @intFromPtr(&mknod) },
+        .{ .darwin_symbol = "_sigdelset", .linux_equiv = "reimplemented:Darwin u32 sigset", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_sigdelset) },
+        .{ .darwin_symbol = "_sigsuspend", .linux_equiv = "libc:sigsuspend(Darwin sigset)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_sigsuspend) },
+        .{ .darwin_symbol = "_lchown", .linux_equiv = "libc:lchown", .status = .NATIVE_MAPPING, .address = @intFromPtr(&lchown) },
+        .{ .darwin_symbol = "_sync", .linux_equiv = "libc:sync", .status = .NATIVE_MAPPING, .address = @intFromPtr(&sync) },
+        .{ .darwin_symbol = "_strtod_l", .linux_equiv = "reimplemented:strtod(ignore locale)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_strtod_l) },
+        .{ .darwin_symbol = "_strtold_l", .linux_equiv = "reimplemented:strtold(ignore locale)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_strtold_l) },
+        .{ .darwin_symbol = "_lchmod", .linux_equiv = "stub:ENOTSUP", .status = .THIN_SHIM, .address = @intFromPtr(&shim_lchmod) },
+        .{ .darwin_symbol = "_renameatx_np", .linux_equiv = "reimplemented:renameat", .status = .THIN_SHIM, .address = @intFromPtr(&shim_renameatx_np) },
+        .{ .darwin_symbol = "_fclonefileat", .linux_equiv = "stub:ENOTSUP", .status = .THIN_SHIM, .address = @intFromPtr(&shim_fclonefileat) },
+        .{ .darwin_symbol = "_acl_get_fd_np", .linux_equiv = "stub:null (no POSIX ACLs)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_acl_get_null) },
+        .{ .darwin_symbol = "_acl_get_link_np", .linux_equiv = "stub:null (no POSIX ACLs)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_acl_get_null) },
         .{ .darwin_symbol = "_dladdr", .linux_equiv = "custom:guests have no host module info", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_dladdr) },
         .{ .darwin_symbol = "_getcontext", .linux_equiv = "stub:-1 (no ucontext)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_getcontext) },
         .{ .darwin_symbol = "_setcontext", .linux_equiv = "stub:-1 (no ucontext)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_setcontext) },
@@ -5660,7 +5736,7 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_pthread_getspecific", .linux_equiv = "libpthread:pthread_getspecific", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_getspecific) },
         .{ .darwin_symbol = "_pthread_setspecific", .linux_equiv = "libpthread:pthread_setspecific", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_setspecific) },
         .{ .darwin_symbol = "__tlv_bootstrap", .linux_equiv = "reimplemented:macho_tlv (preserves caller regs)", .status = .REIMPLEMENTED, .address = @intFromPtr(&tlv_bootstrap_preserve) },
-        .{ .darwin_symbol = "_environ", .linux_equiv = "data:environ", .status = .NATIVE_MAPPING, .address = @intFromPtr(&environ) },
+        .{ .darwin_symbol = "_environ", .linux_equiv = "data:guest envp block", .status = .REIMPLEMENTED, .address = @intFromPtr(&guest_environ_var) },
         .{ .darwin_symbol = "_dup", .linux_equiv = "libc:dup", .status = .NATIVE_MAPPING, .address = @intFromPtr(&dup) },
         .{ .darwin_symbol = "_pipe", .linux_equiv = "libc:pipe", .status = .NATIVE_MAPPING, .address = @intFromPtr(&pipe) },
         .{ .darwin_symbol = "_fork", .linux_equiv = "libc:fork", .status = .NATIVE_MAPPING, .address = @intFromPtr(&fork) },
@@ -5983,7 +6059,7 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_stat64", .linux_equiv = "linux:stat->DarwinStat64", .status = .REIMPLEMENTED, .address = @intFromPtr(&fs_shim.shim_stat) },
         .{ .darwin_symbol = "_lstat64", .linux_equiv = "linux:lstat->DarwinStat64", .status = .REIMPLEMENTED, .address = @intFromPtr(&fs_shim.shim_lstat) },
         .{ .darwin_symbol = "_fstat64", .linux_equiv = "linux:fstat->DarwinStat64", .status = .REIMPLEMENTED, .address = @intFromPtr(&fs_shim.shim_fstat) },
-        .{ .darwin_symbol = "_select", .linux_equiv = "libc:select(fd_set 128B)", .status = .NATIVE_MAPPING, .address = @intFromPtr(&select) },
+        .{ .darwin_symbol = "_select", .linux_equiv = "libc:select(Darwin timeval)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_select) },
         .{ .darwin_symbol = "_getgrgid_r", .linux_equiv = "libc:getgrgid_r(group same)", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getgrgid_r) },
         .{ .darwin_symbol = "_getnameinfo", .linux_equiv = "libc:getnameinfo(NI/EAI mapped)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_getnameinfo) },
         .{ .darwin_symbol = "_wait4", .linux_equiv = "libc:wait4", .status = .NATIVE_MAPPING, .address = @intFromPtr(&wait4) },
@@ -6038,7 +6114,7 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_regexec", .linux_equiv = "libc:regexec(shadow)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_regexec) },
         .{ .darwin_symbol = "_regfree", .linux_equiv = "libc:regfree(shadow)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_regfree) },
         .{ .darwin_symbol = "_regerror", .linux_equiv = "libc:regerror(shadow)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_regerror) },
-        .{ .darwin_symbol = "_setitimer", .linux_equiv = "libc:setitimer(itimerval 32B)", .status = .NATIVE_MAPPING, .address = @intFromPtr(&setitimer) },
+        .{ .darwin_symbol = "_setitimer", .linux_equiv = "libc:setitimer(Darwin timeval)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_setitimer) },
         .{ .darwin_symbol = "_getitimer", .linux_equiv = "libc:getitimer(itimerval 32B)", .status = .NATIVE_MAPPING, .address = @intFromPtr(&getitimer) },
         .{ .darwin_symbol = "_strlcpy", .linux_equiv = "reimplemented:bsd", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_strlcpy) },
         .{ .darwin_symbol = "_strlcat", .linux_equiv = "reimplemented:bsd", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_strlcat) },
@@ -6632,4 +6708,144 @@ fn shim_setcontext(_: ?*const anyopaque) callconv(.c) c_int {
 }
 fn shim_makecontext(_: ?*anyopaque, _: ?*const fn () callconv(.c) void, _: c_int, ...) callconv(.c) void {
     record("_makecontext");
+}
+
+// ---- BSD strmode(3): 10 mode chars, a trailing space and NUL ----
+fn shim_strmode(mode: u32, buf: [*]u8) callconv(.c) void {
+    record("_strmode");
+    const m = mode;
+    buf[0] = switch (m & 0xF000) {
+        0x8000 => '-',
+        0x4000 => 'd',
+        0xA000 => 'l',
+        0x2000 => 'c',
+        0x6000 => 'b',
+        0x1000 => 'p',
+        0xC000 => 's',
+        0xE000 => 'w',
+        else => '?',
+    };
+    buf[1] = if ((m & 0x0100) != 0) 'r' else '-';
+    buf[2] = if ((m & 0x0080) != 0) 'w' else '-';
+    buf[3] = if ((m & 0x0040) != 0) (if ((m & 0x0800) != 0) 's' else 'x') else (if ((m & 0x0800) != 0) 'S' else '-');
+    buf[4] = if ((m & 0x0020) != 0) 'r' else '-';
+    buf[5] = if ((m & 0x0010) != 0) 'w' else '-';
+    buf[6] = if ((m & 0x0008) != 0) (if ((m & 0x0400) != 0) 's' else 'x') else (if ((m & 0x0400) != 0) 'S' else '-');
+    buf[7] = if ((m & 0x0004) != 0) 'r' else '-';
+    buf[8] = if ((m & 0x0002) != 0) 'w' else '-';
+    buf[9] = if ((m & 0x0001) != 0) (if ((m & 0x0200) != 0) 't' else 'x') else (if ((m & 0x0200) != 0) 'T' else '-');
+    buf[10] = ' ';
+    buf[11] = 0;
+}
+
+fn shim_acl_get_null(_: ?*anyopaque, _: c_int) callconv(.c) ?*anyopaque {
+    record("_acl_get_*");
+    __errno_location().* = 2; // ENOENT: "this file has no extended ACL"
+    return null;
+}
+
+// ---- coreutils breadth: group/utmp iteration, node creation, *_l parsing ----
+fn shim_strtod_l(nptr: [*:0]const u8, endptr: ?*[*:0]u8, _: ?*anyopaque) callconv(.c) f64 {
+    record("_strtod_l");
+    return strtod(nptr, endptr);
+}
+fn shim_strtold_l(nptr: [*:0]const u8, endptr: ?*[*:0]u8, _: ?*anyopaque) callconv(.c) c_longdouble {
+    record("_strtold_l");
+    return strtold(nptr, endptr);
+}
+fn shim_lchmod(_: [*:0]const u8, _: u32) callconv(.c) c_int {
+    record("_lchmod");
+    __errno_location().* = 95; // ENOTSUP: Linux cannot chmod a symlink
+    return -1;
+}
+fn shim_renameatx_np(olddirfd: c_int, old: [*:0]const u8, newdirfd: c_int, new: [*:0]const u8, flags: c_uint) callconv(.c) c_int {
+    record("_renameatx_np");
+    if (flags != 0) {
+        __errno_location().* = 22; // EINVAL: RENAME_SWAP/EXCL not supported
+        return -1;
+    }
+    return renameat(olddirfd, old, newdirfd, new);
+}
+fn shim_fclonefileat(_: c_int, _: [*:0]const u8, _: c_int, _: [*:0]const u8, _: c_int) callconv(.c) c_int {
+    record("_fclonefileat");
+    __errno_location().* = 95; // ENOTSUP
+    return -1;
+}
+
+fn shim_sigdelset(set: *u32, sig: c_int) callconv(.c) c_int {
+    record("_sigdelset");
+    if (sig < 1 or sig > 32) {
+        __errno_location().* = 22;
+        return -1;
+    }
+    set.* &= ~(@as(u32, 1) << @intCast(sig - 1));
+    return 0;
+}
+
+fn shim_sigsuspend(darwin_mask: ?*const u32) callconv(.c) c_int {
+    record("_sigsuspend");
+    var lx = std.os.linux.sigemptyset();
+    if (darwin_mask) |d| lx = darwinSigsetToLinux(d.*);
+    return sigsuspend(&lx);
+}
+
+// ---- select(2) and setitimer(2) with Darwin's 32-bit timeval.tv_usec ----
+fn shim_select(nfds: c_int, r: ?*anyopaque, w: ?*anyopaque, e: ?*anyopaque, darwin_timeout: ?*const DarwinTimeval) callconv(.c) c_int {
+    record("_select");
+    var lx: LinuxTimeval = undefined;
+    const tp: ?*const LinuxTimeval = if (darwin_timeout) |t| blk: {
+        lx = .{ .tv_sec = t.tv_sec, .tv_usec = t.tv_usec };
+        break :blk &lx;
+    } else null;
+    const tp_mut: ?*anyopaque = if (tp) |p| @ptrCast(@constCast(p)) else null;
+    return select(nfds, r, w, e, tp_mut);
+}
+
+const DarwinItimerval = extern struct {
+    it_interval: DarwinTimeval,
+    it_value: DarwinTimeval,
+};
+const LinuxItimerval = extern struct {
+    it_interval: LinuxTimeval,
+    it_value: LinuxTimeval,
+};
+
+fn shim_setitimer(which: c_int, darwin_new: ?*const DarwinItimerval, darwin_old: ?*DarwinItimerval) callconv(.c) c_int {
+    record("_setitimer");
+    var lx_new: LinuxItimerval = undefined;
+    var lx_old: LinuxItimerval = undefined;
+    const np: ?*const LinuxItimerval = if (darwin_new) |n| blk: {
+        lx_new = .{
+            .it_interval = .{ .tv_sec = n.it_interval.tv_sec, .tv_usec = n.it_interval.tv_usec },
+            .it_value = .{ .tv_sec = n.it_value.tv_sec, .tv_usec = n.it_value.tv_usec },
+        };
+        break :blk &lx_new;
+    } else null;
+    const rc = setitimer(which, np, if (darwin_old != null) &lx_old else null);
+    if (rc == 0) {
+        if (darwin_old) |o| {
+            o.it_interval = .{ .tv_sec = lx_old.it_interval.tv_sec, .tv_usec = @intCast(lx_old.it_interval.tv_usec), ._pad = 0 };
+            o.it_value = .{ .tv_sec = lx_old.it_value.tv_sec, .tv_usec = @intCast(lx_old.it_value.tv_usec), ._pad = 0 };
+        }
+    }
+    return rc;
+}
+
+// ---- guest environ: point direct readers at the constructed envp block ----
+pub var guest_environ_var: ?[*:null]const ?[*:0]const u8 = null;
+
+fn shim_extendhfsf2(bits: u16) callconv(.c) f32 {
+    record("___extendhfsf2");
+    const h: f16 = @bitCast(bits);
+    return @floatCast(h);
+}
+fn shim_clock_settime(_: c_int, _: ?*const anyopaque) callconv(.c) c_int {
+    record("_clock_settime");
+    __errno_location().* = 1; // EPERM: a guest must not change host time
+    return -1;
+}
+fn shim_settimeofday(_: ?*const anyopaque, _: ?*const anyopaque) callconv(.c) c_int {
+    record("_settimeofday");
+    __errno_location().* = 1;
+    return -1;
 }

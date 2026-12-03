@@ -1,0 +1,43 @@
+# GNU coreutils 9.11 under WINS-MachO (raw)
+# date: 2026-12-02T20:55:43-06:00
+# gls sha256: 7e5135155ed9fcdeaa8a7b62f24337ee05fd7b936ef81308891530ac97023b5c
+# gcat sha256: 8ac53bc707a2002be802e5bdb2e9966604149648ace6271075ac97c5bfdc861e
+# gfactor sha256: abc2537c96ea4d399d302f2a44917ce77fccc0724f359a6366050e140b2eb935
+# genv sha256: 2abc1b7be7e39293f4d8a8a0beee9eb4676d4a54954ea7d1cc6ac2a4f5304ee1
+# gdate sha256: 1396fced211c83de728ad37f3cae33416fb9a75c2adf28580dfc370916b7d2db
+# gtimeout sha256: 1e26c50fa8c439fe1f4e6c6edd106e95030e16582c1c8c32e73d8a889cdf5b95
+# gsort sha256: d0b81efff15a178d5da0a49d026b83943ab58b0a2f2e1ee76a76bf2717c14beb
+
+## gls -l (strmode + nl_langinfo months, LC_ALL=C)
+total 8
+-rw-rw-r-- 1 danny danny 3 Dec  2 20:25 a.txt
+-rw-rw-r-- 1 danny danny 4 Dec  2 20:25 b.txt
+
+## gcat
+a
+b
+
+## gsha256sum vs host
+911169ddaaf146aff539f58c26c489af3b892dff0fe283c1c264c65ae5aa59a2
+911169ddaaf146aff539f58c26c489af3b892dff0fe283c1c264c65ae5aa59a2
+
+## gsort
+a
+b
+c
+
+## gfactor 123 (host libgmp)
+123: 3 41
+
+## genv --env WINS_TEST=abc (_NSGetEnviron -> guest envp)
+WINS_TEST=abc
+
+## gdate +%Y-%m-%d
+2026-12-02
+
+## gtimeout 3 true (setitimer timeval translation)
+exit=0
+
+## corpus
+=== WINS-MACHO CORPUS AUDIT (213 Mach-O binaries: 172 exec, 203 ready) ===
+

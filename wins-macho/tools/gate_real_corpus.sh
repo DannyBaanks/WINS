@@ -507,6 +507,32 @@ if [ -x "$GH" ]; then
     esac
 fi
 
+# 25. coreutils: ls -l (strmode + nl_langinfo), cat, sha256sum, sort.
+CORE="$CORPUS/coreutils/9.11/bin"
+if [ -x "$CORE/gls" ]; then
+    out="$(LC_ALL=C "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$CORE/gls" -l "$RG_DIR" 2>/dev/null)"
+    case "$out" in
+        *"-rw-r--r--"*|*"-rw-rw-r--"*) ok "coreutils gls -l: $(echo "$out" | sed -n '2p')" ;;
+        *)                             bad "gls -l: $out" ;;
+    esac
+    printf 'hello coreutils\n' > "$TMP/core.txt"
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$CORE/gcat" "$TMP/core.txt")"
+    case "$out" in
+        "hello coreutils") ok "coreutils gcat" ;;
+        *)                 bad "gcat: $out" ;;
+    esac
+    got="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$CORE/gsha256sum" "$TMP/core.txt" | cut -d' ' -f1)"
+    want="$(sha256sum "$TMP/core.txt" | cut -d' ' -f1)"
+    if [ "$got" = "$want" ]; then ok "coreutils sha256sum == host"; else bad "sha256sum: $got != $want"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" --env WINS_TEST=abc "$CORE/genv" 2>/dev/null | grep -c '^WINS_TEST=abc$')"
+    if [ "$out" = "1" ]; then ok "coreutils env sees --env via _NSGetEnviron"; else bad "genv --env: $out"; fi
+    out="$(printf 'b\na\nc\n' | "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$CORE/gsort" | tr '\n' ',')"
+    case "$out" in
+        "a,b,c,") ok "coreutils sort" ;;
+        *)        bad "sort: $out" ;;
+    esac
+fi
+
 # 25. Optional network check: real GitHub API through gh.
 #     Disabled by default so the gate stays hermetic; set WINS_MACHO_NET_TESTS=1.
 if [ "${WINS_MACHO_NET_TESTS:-0}" = "1" ] && [ -x "$CORPUS/gh/2.53.0/bin/gh" ]; then

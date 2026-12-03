@@ -46,6 +46,7 @@ BOTTLES=(
     "git|2.45.0.sonoma|4871314d2c6eff247f82c3d792487b69d66398f34e022cee96d8feca6031889b|git-2.45.0.sonoma.tar.gz"
     "openssl/3|3.5.4.sonoma|65fc3dcb782c5a053442ecb99c25f0a0b3ea27a6572bddb968d762fd876db516|openssl-3.5.4.sonoma.tar.gz"
     "gh|2.53.0.sonoma|e3c6a77e05d868feedbc328f13c6d22a10f1cdc457b6a1c37494b8140897e26b|gh-2.53.0.sonoma.tar.gz"
+    "coreutils|9.11.sonoma|8b7880f72dbbcebbeb2205dcd89c1b080c37348f4b88c0bae97ba27d7cd8ff9f|coreutils-9.11.sonoma.tar.gz"
 )
 
 fetch_layer() { # formula digest-hex outfile
@@ -107,6 +108,9 @@ check "$PREFIX/brotli/1.1.0/lib/libbrotlienc.1.dylib" 57c308302722064d2dbf80a5bb
 check "$PREFIX/git/2.45.0/bin/git"               9c55eb2c586cfcb2677f5427fdb23ab338dc53dff37a9342b16ab248140d42a7
 check "$PREFIX/openssl@3/3.5.4/bin/openssl" 64710972880ef63da3e2e26e5a14e2ea989473eae651ef03129d15acb92ab4aa
 check "$PREFIX/gh/2.53.0/bin/gh"        9ee8fe3ef73d541b9b00a054f8b019bd359594f3954da2f124d7a27387b7bcd1
+check "$PREFIX/coreutils/9.11/bin/gls"        7e5135155ed9fcdeaa8a7b62f24337ee05fd7b936ef81308891530ac97023b5c
+check "$PREFIX/coreutils/9.11/bin/gcat"       8ac53bc707a2002be802e5bdb2e9966604149648ace6271075ac97c5bfdc861e
+check "$PREFIX/coreutils/9.11/bin/gsha256sum" 92ccbe44588d9a74411a8a9af33ec6a75beeb70549491db370084ac2de5487cd
 
 echo
 echo "corpus ready under $PREFIX"
