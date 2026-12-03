@@ -8,7 +8,7 @@ The fixtures (`fixtures/target_*`) are hand-written probes. This note covers the
 next step: software that was compiled by a normal macOS toolchain, links real
 system dylibs, uses Homebrew's prefix, and was never written to be emulated.
 
-The corpus has since grown to 11 bottles / 48 executables; the measured
+The corpus has since grown to 24 bottles; the measured
 blockers and the next frontier are in [`GAP_2026-12-02.md`](GAP_2026-12-02.md).
 
 ## Corpus
@@ -17,6 +17,7 @@ blockers and the next frontier are in [`GAP_2026-12-02.md`](GAP_2026-12-02.md).
 |---|---|---|---|---|
 | SQLite CLI 3.46.0 | `homebrew/core/sqlite`, tag `3.46.0.sonoma` | `4fe9e9b3b69e4b5dad1a70777a21f426d64c3db00b96e5d678ddc656949b29cf` | 1,491,200 B | macOS 14.4, clang 15.3 (`x86_64`, penryn) |
 | tree 2.3.2 | `homebrew/core/tree`, tag `2.3.2.sonoma` | `a09ca6fad069d53e93cb2aa81ec38bebfb81bbb0a2a29817ceb187368d69f374` | 73,472 B | macOS Sonoma, clang |
+| Lua 5.4.7 | `homebrew/core/lua`, tag `5.4.7.sonoma` | `4bd147d4c557de3159716c1f78e54b5b11217d45844cd18576366db86e2f31d9` | 24,072 B | macOS 14.4, clang 15.3 |
 
 Bottles are **not vendored** (root `.gitignore` forbids tracking binaries).
 `tools/fetch_real_corpus.sh` re-downloads the exact OCI layers from public GHCR,

@@ -650,6 +650,69 @@ else
     echo "SKIP  python (not in corpus)"
 fi
 
+# 28. Lua 5.4: a plain C program whose error handling is setjmp/longjmp
+#     (luaD_throw) and whose REPL links libedit. Exercises the Darwin jmp_buf
+#     shim, the glibc->libedit mapping and libc's stdio/date surface.
+LUA="$CORPUS/lua/5.4.7/bin/lua"
+if [ -x "$LUA" ]; then
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$LUA" -v 2>/dev/null | head -1)"
+    case "$out" in
+        "Lua 5.4.7"*) ok "lua -v: $out" ;;
+        *)            bad "lua -v: $out" ;;
+    esac
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$LUA" -e 'print(1+1)' 2>/dev/null | tail -1)"
+    if [ "$out" = "2" ]; then ok "lua -e print(1+1)"; else bad "lua arith: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$LUA" -e 'print(pcall(function() error("boom") end))' 2>/dev/null | tail -1)"
+    case "$out" in
+        false*) ok "lua pcall/error (longjmp): $out" ;;
+        *)      bad "lua pcall: $out" ;;
+    esac
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$LUA" -e 'local co=coroutine.create(function() coroutine.yield(7) end) print(coroutine.resume(co))' 2>/dev/null | tail -1)"
+    if [ "$out" = "$(printf 'true\t7')" ]; then ok "lua coroutine resume/yield"; else bad "lua coroutine: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$LUA" -e 'local f=io.tmpfile(); f:write("hi"); f:seek("set"); print(f:read("a")); f:close()' 2>/dev/null | tail -1)"
+    if [ "$out" = "hi" ]; then ok "lua io.tmpfile write/seek/read"; else bad "lua io.tmpfile: $out"; fi
+else
+    bad "lua missing from corpus"
+fi
+
+echo
+# 29. Self-contained fixtures: ObjC runtime, libdispatch, the Foundation
+#     subset and statically linked Swift. No bottle needed; the loader ships
+#     the framework side. Expected exit code and stdout are both asserted.
+set +e
+out="$(./zig-out/bin/wins_macho --help 2>/dev/null)"; rc=$?
+set -e
+case "$out" in
+    *"usage: wins_macho"*) ok "--help (rc=$rc)" ;;
+    *)                     bad "--help: $out" ;;
+esac
+set +e
+out="$(./zig-out/bin/wins_macho --version 2>/dev/null)"
+set -e
+case "$out" in
+    "wins_macho "*) ok "--version: $out" ;;
+    *)              bad "--version: $out" ;;
+esac
+
+run_fixture() { # name want_rc want_stdout
+    local name="$1" want_rc="$2" want_out="$3" out rc
+    set +e
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$ROOT/fixtures/$name" 2>/dev/null)"
+    rc=$?
+    set -e
+    if [ "$rc" -eq "$want_rc" ] && [ "$out" = "$want_out" ]; then
+        ok "fixture $name: rc=$rc out=${out:-<empty>}"
+    else
+        bad "fixture $name: rc=$rc out=$out (want rc=$want_rc out=${want_out:-<empty>})"
+    fi
+}
+run_fixture target_f_objc 45 "objc class=15 instance_scaled=45"
+run_fixture target_k_dispatch 0 "dispatch_ok fifo=123 once=1 group=42 apply=15 after=99"
+run_fixture target_h_foundation 0 "foundation_ok joined=WINS-MachO csv=one,three dealloc=1"
+run_fixture target_g_swift 42 ""
+run_fixture target_i_swift_runtime 0 "swift_runtime_ok total=42 deinit=3"
+run_fixture target_j_swift_stdlib 0 "swift_stdlib_ok wins-swift: 60 okVal=21"
+
 echo
 if [ "$fails" -ne 0 ]; then echo "GATE FAILED ($fails)"; exit 1; fi
 echo "GATE PASSED"
