@@ -52,6 +52,11 @@ BOTTLES=(
     "lua|5.4.7.sonoma|e683482576a98b94e06c2049e874da06b2fe6a27fd6ad1076d280af7c8f9ad8d|lua-5.4.7.sonoma.tar.gz"
     "perl|5.40.1.sonoma|a9f24675258f611a4ef8be7168d9919e9830edd5754385ea15804713d4971458|perl-5.40.1.sonoma.tar.gz"
     "ruby|3.3.4.sonoma|7eed0e55b0e8bc34828fcd31b3d06d13322bfefd88a2f4bc3b00d8ad1f85e4dc|ruby-3.3.4.sonoma.tar.gz"
+    "node|22.4.0.sonoma|4df40c3074ac6bbfb0f07b656eda5cc31d9e8b0a46500d84232b6497bfa5cbae|node-22.4.0.sonoma.tar.gz"
+    # Node 22.4.0 target: its bottles are pinned, but it is not runnable yet
+    # (the loader has no Apple libc++). See docs/GAP_2026-12-02.md.
+    "libuv|1.48.0.sonoma|06b2dfb049b8962aab284b4e79f6c930a511a6d91e70055e3ee2ac8c53a36109|libuv-1.48.0.sonoma.tar.gz"
+    "icu4c|74.2.sonoma|ac4fb9cc76372d8ad8dff5c740ff2b5b6287a5303de625dd865e7afccbfd6b70|icu4c-74.2.sonoma.tar.gz"
 )
 
 fetch_layer() { # formula digest-hex outfile

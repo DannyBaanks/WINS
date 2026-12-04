@@ -5863,6 +5863,19 @@ fn shim_CC_SHA512_Init(c: *anyopaque) callconv(.c) c_int { record("_CC_SHA512_In
 fn shim_CC_SHA512_Update(c: *anyopaque, d: ?*const anyopaque, n: u32) callconv(.c) c_int { record("_CC_SHA512_Update"); return ccUpdate(std.crypto.hash.sha2.Sha512, c, d, n); }
 fn shim_CC_SHA512_Final(md: [*]u8, c: *anyopaque) callconv(.c) c_int { record("_CC_SHA512_Final"); return ccFinal(std.crypto.hash.sha2.Sha512, md, c); }
 
+// Darwin's locale-aware ctype entry points used by libc++; the locale object
+// is ignored and the loader's default table is used.
+fn shim_tolower_l(c: c_int, _: ?*anyopaque) callconv(.c) c_int {
+    record("____tolower_l");
+    if (c < 0 or c >= 256) return c;
+    return darwin_default_rune_locale.maplower[@intCast(c)];
+}
+fn shim_toupper_l(c: c_int, _: ?*anyopaque) callconv(.c) c_int {
+    record("____toupper_l");
+    if (c < 0 or c >= 256) return c;
+    return darwin_default_rune_locale.mapupper[@intCast(c)];
+}
+
 fn shim_chkstk_darwin() callconv(.naked) void {
     // On Linux userland with 8MB stack, return preserving rax/all registers
     asm volatile ("retq");
@@ -7351,6 +7364,8 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_CC_SHA512_Init", .linux_equiv = "reimplemented:zig SHA512", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CC_SHA512_Init) },
         .{ .darwin_symbol = "_CC_SHA512_Update", .linux_equiv = "reimplemented:zig SHA512", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CC_SHA512_Update) },
         .{ .darwin_symbol = "_CC_SHA512_Final", .linux_equiv = "reimplemented:zig SHA512", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CC_SHA512_Final) },
+        .{ .darwin_symbol = "____tolower_l", .linux_equiv = "reimplemented:default table", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_tolower_l) },
+        .{ .darwin_symbol = "____toupper_l", .linux_equiv = "reimplemented:default table", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_toupper_l) },
         .{ .darwin_symbol = "_setuid", .linux_equiv = "deny:EPERM", .status = .THIN_SHIM, .address = @intFromPtr(&shim_deny_privilege_change) },
         .{ .darwin_symbol = "_setgid", .linux_equiv = "deny:EPERM", .status = .THIN_SHIM, .address = @intFromPtr(&shim_deny_privilege_change) },
         .{ .darwin_symbol = "_seteuid", .linux_equiv = "deny:EPERM", .status = .THIN_SHIM, .address = @intFromPtr(&shim_deny_privilege_change) },
