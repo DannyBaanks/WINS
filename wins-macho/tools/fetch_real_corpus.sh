@@ -50,6 +50,7 @@ BOTTLES=(
     "python/3.12|3.12.12.sonoma|e0c7ced51385e5775e1026da4a75d79496e6a7837b9f443ecd4849744dc871d3|python-3.12.12.sonoma.tar.gz"
     "mpdecimal|4.0.1.sonoma|bc8fdd21107bda1c93c82f90f4adad05b85d6b7d175df10d0d566a23a7fd5ab5|mpdecimal-4.0.1.sonoma.tar.gz"
     "lua|5.4.7.sonoma|e683482576a98b94e06c2049e874da06b2fe6a27fd6ad1076d280af7c8f9ad8d|lua-5.4.7.sonoma.tar.gz"
+    "perl|5.40.1.sonoma|a9f24675258f611a4ef8be7168d9919e9830edd5754385ea15804713d4971458|perl-5.40.1.sonoma.tar.gz"
 )
 
 fetch_layer() { # formula digest-hex outfile
@@ -74,6 +75,19 @@ for entry in "${BOTTLES[@]}"; do
     fetch_layer "$formula" "sha256:$digest" "$PREFIX/$tarball"
     tar -xzf "$PREFIX/$tarball" -C "$PREFIX"
 done
+
+# Homebrew prefix layout: <prefix>/opt/<formula> -> <formula>/<version>.
+# Bottles reference @@HOMEBREW_PREFIX@@/opt/<formula>/... (perl does for
+# libperl.dylib); the loader rewrites the placeholder to this prefix, so the
+# opt farm makes those install names resolve without a real Cellar.
+rm -rf "$PREFIX/opt"
+mkdir -p "$PREFIX/opt"
+shopt -s nullglob
+for d in "$PREFIX"/*/*/; do
+    formula="$(basename "$(dirname "$d")")"
+    ln -sfn "$(realpath "$d")" "$PREFIX/opt/$formula"
+done
+shopt -u nullglob
 
 # Symlink farm: one --lib-dir for every bottle dylib. Absolute targets so the
 # links keep working from any cwd.
@@ -118,6 +132,8 @@ check "$PREFIX/python@3.12/3.12.12/Frameworks/Python.framework/Versions/3.12/bin
 check "$PREFIX/mpdecimal/4.0.1/lib/libmpdec.4.dylib" 8116b688dc447e8fe851d9b1a2a8f82d9d5974a17cc2d648e92bea1bc6ee5de3
 check "$PREFIX/lua/5.4.7/bin/lua"              4bd147d4c557de3159716c1f78e54b5b11217d45844cd18576366db86e2f31d9
 check "$PREFIX/lua/5.4.7/lib/liblua.5.4.7.dylib" ea18486c2f8ace923950c6e52cdc1d6fc47e3b22053f6f6c097fea07f80e2d69
+check "$PREFIX/perl/5.40.1/bin/perl"            a3cf78b449997ef014a98828635a35daf3f2cae4f597e7b1fc417589272efdd0
+check "$PREFIX/perl/5.40.1/lib/perl5/5.40/darwin-thread-multi-2level/CORE/libperl.dylib" f8e443295749641dbfcdb3c11e6357cbdead231a0a762fe01182510c04be4236
 
 echo
 echo "corpus ready under $PREFIX"
