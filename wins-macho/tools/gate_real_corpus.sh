@@ -762,6 +762,45 @@ if [ -x "$ABI/abi_stat" ]; then
     check_dyld "rpath order matters" "pick=20" "$ABI/dyld/rp/host_rev"
     check_dyld "two-level namespace beats a flat interposer" "a=1" "$ABI/dyld/two/host"
     check_dyld "weak import binds 0 when absent" "weak=-1" "$ABI/dyld/weak"
+
+    # DYLD_LIBRARY_PATH / DYLD_FALLBACK_LIBRARY_PATH: a leaf install name that
+    # only the guest environment can locate.
+    run_env() { # label want env...
+        local label="$1" want="$2" out rc
+        shift 2
+        local args=()
+        local kv
+        for kv in "$@"; do args+=(--env "$kv"); done
+        set +e
+        out="$("$LOADER" --quiet --no-evidence "${args[@]}" "$ABI/dyld/env/host" 2>/dev/null)"
+        rc=$?
+        set -e
+        if [ "$rc" -eq 0 ] && [ "$out" = "$want" ]; then
+            ok "dyld $label: $out"
+        else
+            bad "dyld $label: rc=$rc out=$out (want $want)"
+        fi
+    }
+    run_env "DYLD_LIBRARY_PATH" "pick=20" "DYLD_LIBRARY_PATH=$ABI/dyld/env/b"
+    run_env "DYLD_FALLBACK_LIBRARY_PATH" "pick=30" "DYLD_FALLBACK_LIBRARY_PATH=$ABI/dyld/env/c"
+
+    set +e
+    err="$("$LOADER" --quiet --no-evidence "$ABI/dyld/env/host" 2>&1 >/dev/null)"
+    rc=$?
+    set -e
+    case "$err" in
+        *MISSING_DYLIB*) [ "$rc" -ne 0 ] && ok "dyld without DYLD_LIBRARY_PATH: unresolved (rc=$rc)" || bad "dyld negative control: rc=$rc" ;;
+        *)               bad "dyld without DYLD_LIBRARY_PATH: rc=$rc err=$err" ;;
+    esac
+
+    set +e
+    out="$("$LOADER" --quiet --no-evidence --env "DYLD_LIBRARY_PATH=$ABI/dyld/env/a" --env DYLD_PRINT_LIBRARIES=1 "$ABI/dyld/env/host" 2>&1)"
+    rc=$?
+    set -e
+    case "$out" in
+        *"[dyld] libpick.dylib ->"*"pick=10"*) ok "dyld DYLD_PRINT_LIBRARIES" ;;
+        *) bad "dyld DYLD_PRINT_LIBRARIES: rc=$rc $out" ;;
+    esac
 else
     bad "abi suite: build failed (zig cc -target x86_64-macos-none)"
 fi
