@@ -61,6 +61,7 @@ pub fn linuxErrnoToDarwin(le: c_int) c_int {
         104 => 54, // ECONNRESET
         107 => 57, // ENOTCONN
         110 => 60, // ETIMEDOUT
+        88 => 38, // ENOTSOCK
         111 => 61, // ECONNREFUSED
         113 => 65, // EHOSTUNREACH
         114 => 37, // EALREADY
