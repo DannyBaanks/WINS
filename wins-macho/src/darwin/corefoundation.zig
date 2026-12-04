@@ -537,3 +537,40 @@ pub fn dictionaryGetCount(p: ?*anyopaque) c_long {
     const d: *CFDictionary = @ptrCast(@alignCast(o));
     return @intCast(d.keys.items.len);
 }
+
+pub const CFRange = extern struct {
+    location: c_long,
+    length: c_long,
+};
+
+pub fn stringCreateMutableCopy(p: ?*anyopaque) ?*anyopaque {
+    const src = asString(p) orelse return null;
+    const copy = CFString.create(src.utf8) orelse return null;
+    return @ptrCast(copy);
+}
+
+/// CFStringGetBytes: UTF-16 offsets are treated as UTF-8 byte offsets (the
+/// strings this loader creates are UTF-8), which is exact for ASCII.
+pub fn stringGetBytes(p: ?*anyopaque, range: CFRange, buf: ?[*]u8, max_len: c_long, used: ?*c_long) c_long {
+    const s = asString(p) orelse return 0;
+    const start: usize = if (range.location < 0) 0 else @intCast(range.location);
+    if (start >= s.utf8.len) {
+        if (used) |u| u.* = 0;
+        return 0;
+    }
+    var count: usize = if (range.length < 0) s.utf8.len - start else @intCast(range.length);
+    count = @min(count, s.utf8.len - start);
+    if (buf) |b| {
+        const cap: usize = if (max_len <= 0) 0 else @intCast(max_len);
+        count = @min(count, cap);
+        @memcpy(b[0..count], s.utf8[start .. start + count]);
+    }
+    if (used) |u| u.* = @intCast(count);
+    return @intCast(count);
+}
+
+/// CFStringNormalize is a no-op: this loader has no NFC/NFD tables. ASCII
+/// strings are already normalized; non-ASCII callers get the input unchanged.
+pub fn stringNormalize(p: ?*anyopaque, _: c_long) void {
+    _ = asString(p) orelse return;
+}

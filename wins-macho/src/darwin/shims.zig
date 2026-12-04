@@ -3429,7 +3429,8 @@ fn shim_CFStringGetMaximumSizeForEncoding(len: c_long, _: u32) callconv(.c) c_lo
 
 fn shim_CFStringCreateWithBytes(_: ?*anyopaque, bytes: ?[*]const u8, len: usize, encoding: u32, _: u8) callconv(.c) ?*anyopaque {
     record("_CFStringCreateWithBytes");
-    return cf.stringCreateWithBytes(bytes, len, encoding);
+    if (len < 0) return null;
+    return cf.stringCreateWithBytes(bytes, @as(usize, @intCast(len)), encoding);
 }
 
 fn shim_CFStringCreateExternalRepresentation(_: ?*anyopaque, s: ?*anyopaque, encoding: u32, _: u8) callconv(.c) ?*anyopaque {
@@ -3502,6 +3503,44 @@ fn shim_CFStringGetTypeID() callconv(.c) usize {
     record("_CFStringGetTypeID");
     return cf.stringGetTypeID();
 }
+fn shim_CFStringCreateMutableCopy(_: ?*anyopaque, _: c_long, s: ?*anyopaque) callconv(.c) ?*anyopaque {
+    record("_CFStringCreateMutableCopy");
+    return cf.stringCreateMutableCopy(s);
+}
+
+fn shim_CFStringCreateWithBytesNoCopy(
+    _: ?*anyopaque,
+    bytes: ?[*]const u8,
+    len: c_long,
+    encoding: u32,
+    _: u8,
+    _: ?*anyopaque,
+) callconv(.c) ?*anyopaque {
+    record("_CFStringCreateWithBytesNoCopy");
+    if (len < 0) return null;
+    return cf.stringCreateWithBytes(bytes, @as(usize, @intCast(len)), encoding);
+}
+
+fn shim_CFStringGetBytes(
+    s: ?*anyopaque,
+    range: cf.CFRange,
+    encoding: u32,
+    _: u8,
+    _: u8,
+    buf: ?[*]u8,
+    max_len: c_long,
+    used: ?*c_long,
+) callconv(.c) c_long {
+    record("_CFStringGetBytes");
+    if (encoding != 0x08000100) return 0;
+    return cf.stringGetBytes(s, range, buf, max_len, used);
+}
+
+fn shim_CFStringNormalize(s: ?*anyopaque, form: c_long) callconv(.c) void {
+    record("_CFStringNormalize");
+    cf.stringNormalize(s, form);
+}
+
 fn shim_CFStringGetCString(o: ?*anyopaque, buf: ?[*]u8, size: c_long, enc: u32) callconv(.c) u8 {
     record("_CFStringGetCString");
     return cf.stringGetCString(o, buf, size, enc);
@@ -5616,6 +5655,227 @@ fn shim_crypt(key: [*:0]const u8, salt: [*:0]const u8) callconv(.c) ?[*:0]const 
     return null;
 }
 
+// ---- Ruby/libunwind/Mach surface ----
+
+extern "c" fn grantpt(fd: c_int) c_int;
+extern "c" fn mincore(addr: ?*anyopaque, length: usize, vec: [*]u8) c_int;
+extern "c" fn pthread_attr_setinheritsched(attr: *anyopaque, inherit: c_int) c_int;
+
+fn shim_grantpt(fd: c_int) callconv(.c) c_int {
+    record("_grantpt");
+    const rc = grantpt(fd);
+    errno.note(rc);
+    return rc;
+}
+fn shim_mincore(addr: ?*anyopaque, length: usize, vec: [*]u8) callconv(.c) c_int {
+    record("_mincore");
+    const rc = mincore(addr, length, vec);
+    errno.note(rc);
+    return rc;
+}
+fn shim_pthread_attr_setinheritsched(attr: *anyopaque, inherit: c_int) callconv(.c) c_int {
+    record("_pthread_attr_setinheritsched");
+    return pthread_attr_setinheritsched(attr, inherit);
+}
+fn shim_execle(path: [*:0]const u8, arg0: [*:0]const u8, ...) callconv(.c) c_int {
+    record("_execle");
+    var ap = @cVaStart();
+    defer @cVaEnd(&ap);
+    var argv: [64]?[*:0]const u8 = undefined;
+    argv[0] = arg0;
+    var n: usize = 1;
+    while (n < argv.len) : (n += 1) {
+        const a = @cVaArg(&ap, ?[*:0]const u8);
+        argv[n] = a;
+        if (a == null) break;
+    }
+    if (n >= argv.len) {
+        __errno_location().* = 7; // E2BIG
+        errno.note(-1);
+        return -1;
+    }
+    const envp = @cVaArg(&ap, ?[*]const ?[*:0]const u8);
+    const rc = execve(path, @ptrCast(&argv), @ptrCast(envp));
+    errno.note(rc);
+    return rc;
+}
+
+// Darwin's copyfile(3) state object; Ruby uses it only when copying metadata.
+fn shim_copyfile_state_alloc() callconv(.c) ?*anyopaque {
+    record("_copyfile_state_alloc");
+    return calloc(1, 128);
+}
+fn shim_copyfile_state_free(state: ?*anyopaque) callconv(.c) void {
+    record("_copyfile_state_free");
+    if (state) |st| free(st);
+}
+fn shim_copyfile_state_get(state: ?*anyopaque, _: u32, out: ?*anyopaque) callconv(.c) c_int {
+    _ = state;
+    _ = out;
+    record("_copyfile_state_get");
+    __errno_location().* = 38; // ENOSYS
+    errno.note(-1);
+    return -1;
+}
+
+// getattrlist(2) exposes HFS/APFS metadata the Linux kernel does not have.
+fn shim_getattrlist(path: [*:0]const u8, _: ?*anyopaque, _: usize, _: u32) callconv(.c) c_int {
+    _ = path;
+    record("_getattrlist");
+    __errno_location().* = 38; // ENOSYS
+    errno.note(-1);
+    return -1;
+}
+fn shim_fgetattrlist(fd: c_int, _: ?*anyopaque, _: usize, _: u32) callconv(.c) c_int {
+    _ = fd;
+    record("_fgetattrlist");
+    __errno_location().* = 38; // ENOSYS
+    errno.note(-1);
+    return -1;
+}
+
+// compiler-rt __modti3 (128-bit signed remainder).
+fn shim_modti3(a: i128, b: i128) callconv(.c) i128 {
+    record("___modti3");
+    if (b == 0) return 0;
+    return @mod(a, b);
+}
+
+const SincosPi = extern struct { sin: f64, cos: f64 };
+
+fn shim_sincospi_stret(out: *SincosPi, x: f64) callconv(.c) void {
+    record("___sincospi_stret");
+    out.sin = @sin(std.math.pi * x);
+    out.cos = @cos(std.math.pi * x);
+}
+
+// The Mach header of the main image (Ruby asks for it when building config).
+fn shim_NSGetMachExecuteHeader() callconv(.c) ?*anyopaque {
+    record("__NSGetMachExecuteHeader");
+    if (guest_mach_header == 0) return null;
+    return @ptrFromInt(guest_mach_header);
+}
+
+fn shim_proc_pidpath(pid: c_int, buf: ?[*]u8, size: u32) callconv(.c) c_int {
+    _ = pid;
+    record("_proc_pidpath");
+    const b = buf orelse return 0;
+    const n = readlink("/proc/self/exe", b, size - 1);
+    if (n <= 0) {
+        errno.note(-1);
+        return 0;
+    }
+    b[@intCast(n)] = 0;
+    return @intCast(n);
+}
+
+// Mach exception ports and VM introspection are not available here. Returning
+// KERN_FAILURE makes callers fall back instead of dereferencing garbage.
+fn shim_task_exception_ports() callconv(.c) c_int {
+    record("_task_set_exception_ports");
+    return 5; // KERN_FAILURE
+}
+fn shim_vm_region_recurse_64() callconv(.c) c_int {
+    record("_vm_region_recurse_64");
+    return 5; // KERN_FAILURE
+}
+
+// Darwin's libunwind entry points. The loader has its own compact-unwind
+// stepper; these bind so Ruby's optional backtrace paths do not fail the load.
+fn shim_unw_getcontext(_: ?*anyopaque) callconv(.c) c_int {
+    record("_unw_getcontext");
+    return -1;
+}
+fn shim_unw_init_local(_: ?*anyopaque, _: ?*anyopaque) callconv(.c) c_int {
+    record("_unw_init_local");
+    return -1;
+}
+fn shim_unw_step(_: ?*anyopaque) callconv(.c) c_int {
+    record("_unw_step");
+    return -1;
+}
+fn shim_unw_get_reg(_: ?*anyopaque, _: c_int, _: ?*usize) callconv(.c) c_int {
+    record("_unw_get_reg");
+    return -1;
+}
+fn shim_unw_set_reg(_: ?*anyopaque, _: c_int, _: usize) callconv(.c) c_int {
+    record("_unw_set_reg");
+    return -1;
+}
+fn shim_unw_get_proc_name(_: ?*anyopaque, buf: ?[*]u8, len: usize, _: ?*usize) callconv(.c) c_int {
+    record("_unw_get_proc_name");
+    if (buf != null and len > 0) buf.?[0] = 0;
+    return -1;
+}
+
+// ---- CommonCrypto streaming digests (Ruby's digest/*.bundle) ----
+//
+// The guest contexts are opaque C structs, so the shims park a pointer to a
+// Zig hash state in the first eight bytes and free it in *_Final. Sizes:
+// MD5 16, SHA1 20, SHA256 32, SHA384 48, SHA512 64.
+
+fn ccInit(comptime H: type, ctx: *anyopaque) c_int {
+    const st = std.heap.c_allocator.create(H) catch return 0;
+    st.* = H.init(.{});
+    const slot: *?*anyopaque = @ptrCast(@alignCast(ctx));
+    slot.* = st;
+    return 1;
+}
+
+fn ccUpdate(comptime H: type, ctx: *anyopaque, data: ?*const anyopaque, len: u32) c_int {
+    const slot: *?*anyopaque = @ptrCast(@alignCast(ctx));
+    const raw = slot.* orelse return 0;
+    const st: *H = @ptrCast(@alignCast(raw));
+    if (len > 0 and data != null) {
+        const bytes: [*]const u8 = @ptrCast(data.?);
+        st.update(bytes[0..len]);
+    }
+    return 1;
+}
+
+fn ccFinal(comptime H: type, md: [*]u8, ctx: *anyopaque) c_int {
+    const slot: *?*anyopaque = @ptrCast(@alignCast(ctx));
+    const raw = slot.* orelse return 0;
+    const st: *H = @ptrCast(@alignCast(raw));
+    st.final(md[0..H.digest_length]);
+    std.heap.c_allocator.destroy(st);
+    slot.* = null;
+    return 1;
+}
+
+fn shim_CC_MD5_Init(c: *anyopaque) callconv(.c) c_int { record("_CC_MD5_Init"); return ccInit(std.crypto.hash.Md5, c); }
+fn shim_CC_MD5_Update(c: *anyopaque, d: ?*const anyopaque, n: u32) callconv(.c) c_int { record("_CC_MD5_Update"); return ccUpdate(std.crypto.hash.Md5, c, d, n); }
+fn shim_CC_MD5_Final(md: [*]u8, c: *anyopaque) callconv(.c) c_int { record("_CC_MD5_Final"); return ccFinal(std.crypto.hash.Md5, md, c); }
+
+fn shim_CC_SHA1_Init(c: *anyopaque) callconv(.c) c_int { record("_CC_SHA1_Init"); return ccInit(std.crypto.hash.Sha1, c); }
+fn shim_CC_SHA1_Update(c: *anyopaque, d: ?*const anyopaque, n: u32) callconv(.c) c_int { record("_CC_SHA1_Update"); return ccUpdate(std.crypto.hash.Sha1, c, d, n); }
+fn shim_CC_SHA1_Final(md: [*]u8, c: *anyopaque) callconv(.c) c_int { record("_CC_SHA1_Final"); return ccFinal(std.crypto.hash.Sha1, md, c); }
+
+fn shim_CC_SHA256_Init(c: *anyopaque) callconv(.c) c_int { record("_CC_SHA256_Init"); return ccInit(std.crypto.hash.sha2.Sha256, c); }
+fn shim_CC_SHA256_Update(c: *anyopaque, d: ?*const anyopaque, n: u32) callconv(.c) c_int { record("_CC_SHA256_Update"); return ccUpdate(std.crypto.hash.sha2.Sha256, c, d, n); }
+fn shim_CC_SHA256_Final(md: [*]u8, c: *anyopaque) callconv(.c) c_int { record("_CC_SHA256_Final"); return ccFinal(std.crypto.hash.sha2.Sha256, md, c); }
+
+fn shim_CC_SHA384_Init(c: *anyopaque) callconv(.c) c_int { record("_CC_SHA384_Init"); return ccInit(std.crypto.hash.sha2.Sha384, c); }
+fn shim_CC_SHA384_Update(c: *anyopaque, d: ?*const anyopaque, n: u32) callconv(.c) c_int { record("_CC_SHA384_Update"); return ccUpdate(std.crypto.hash.sha2.Sha384, c, d, n); }
+fn shim_CC_SHA384_Final(md: [*]u8, c: *anyopaque) callconv(.c) c_int { record("_CC_SHA384_Final"); return ccFinal(std.crypto.hash.sha2.Sha384, md, c); }
+
+fn shim_CC_SHA512_Init(c: *anyopaque) callconv(.c) c_int { record("_CC_SHA512_Init"); return ccInit(std.crypto.hash.sha2.Sha512, c); }
+fn shim_CC_SHA512_Update(c: *anyopaque, d: ?*const anyopaque, n: u32) callconv(.c) c_int { record("_CC_SHA512_Update"); return ccUpdate(std.crypto.hash.sha2.Sha512, c, d, n); }
+fn shim_CC_SHA512_Final(md: [*]u8, c: *anyopaque) callconv(.c) c_int { record("_CC_SHA512_Final"); return ccFinal(std.crypto.hash.sha2.Sha512, md, c); }
+
+// Darwin's locale-aware ctype entry points used by libc++; the locale object
+// is ignored and the loader's default table is used.
+fn shim_tolower_l(c: c_int, _: ?*anyopaque) callconv(.c) c_int {
+    record("____tolower_l");
+    if (c < 0 or c >= 256) return c;
+    return darwin_default_rune_locale.maplower[@intCast(c)];
+}
+fn shim_toupper_l(c: c_int, _: ?*anyopaque) callconv(.c) c_int {
+    record("____toupper_l");
+    if (c < 0 or c >= 256) return c;
+    return darwin_default_rune_locale.mapupper[@intCast(c)];
+}
+
 fn shim_chkstk_darwin() callconv(.naked) void {
     // On Linux userland with 8MB stack, return preserving rax/all registers
     asm volatile ("retq");
@@ -5800,6 +6060,21 @@ fn rewriteBrewPath(pathz: [*:0]const u8) [*:0]const u8 {
         }
         return pathz;
     }
+    // Ruby's realpath_rec walks one component at a time, so the prefix
+    // directories themselves must stat as real directories. Synthesize them
+    // over the corpus root; deeper paths are rewritten by the rules above.
+    if (std.mem.eql(u8, p, "/usr/local") or std.mem.eql(u8, p, "/usr/local/Cellar") or std.mem.eql(u8, p, "/usr/local/opt")) {
+        const suffix: []const u8 = if (std.mem.eql(u8, p, "/usr/local/opt")) "/opt" else "";
+        const total = root.len + suffix.len;
+        if (total < brew_path_buf.len) {
+            @memcpy(brew_path_buf[0..root.len], root);
+            @memcpy(brew_path_buf[root.len..total], suffix);
+            brew_path_buf[total] = 0;
+            return @ptrCast(&brew_path_buf);
+        }
+        return pathz;
+    }
+
     const marker = "/usr/local/Cellar/";
     if (!std.mem.startsWith(u8, p, marker)) return pathz;
     const rest = p[marker.len..];
@@ -5955,6 +6230,7 @@ fn shim_nl_langinfo(item: c_int) callconv(.c) [*:0]u8 {
 
 fn shim_dlsym(handle: ?*anyopaque, symbol: [*:0]const u8) callconv(.c) ?*anyopaque {
     record("_dlsym");
+    if (shim_log_enabled) std.debug.print("[dlsym] handle=0x{x} sym={s}\n", .{ if (handle) |h| @intFromPtr(h) else 0, std.mem.span(symbol) });
     // A real Mach-O handle from our runtime loader (not a system sentinel and
     // not RTLD_DEFAULT=-2 / RTLD_NEXT=-1).
     if (handle) |h| {
@@ -7047,6 +7323,49 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_setlinebuf", .linux_equiv = "libc:setlinebuf", .status = .THIN_SHIM, .address = @intFromPtr(&shim_setlinebuf) },
         .{ .darwin_symbol = "_setruid", .linux_equiv = "deny:EPERM", .status = .THIN_SHIM, .address = @intFromPtr(&shim_deny_privilege_change) },
         .{ .darwin_symbol = "_setrgid", .linux_equiv = "deny:EPERM", .status = .THIN_SHIM, .address = @intFromPtr(&shim_deny_privilege_change) },
+        .{ .darwin_symbol = "_CFStringCreateMutableCopy", .linux_equiv = "corefoundation:string", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFStringCreateMutableCopy) },
+        .{ .darwin_symbol = "_CFStringCreateWithBytesNoCopy", .linux_equiv = "corefoundation:string", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFStringCreateWithBytesNoCopy) },
+        .{ .darwin_symbol = "_CFStringGetBytes", .linux_equiv = "corefoundation:utf8", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFStringGetBytes) },
+        .{ .darwin_symbol = "_CFStringNormalize", .linux_equiv = "corefoundation:noop(no NFC/NFD tables)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFStringNormalize) },
+        .{ .darwin_symbol = "_grantpt", .linux_equiv = "libc:grantpt", .status = .THIN_SHIM, .address = @intFromPtr(&shim_grantpt) },
+        .{ .darwin_symbol = "_mincore", .linux_equiv = "libc:mincore", .status = .THIN_SHIM, .address = @intFromPtr(&shim_mincore) },
+        .{ .darwin_symbol = "_pthread_attr_setinheritsched", .linux_equiv = "libc:pthread_attr_setinheritsched", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pthread_attr_setinheritsched) },
+        .{ .darwin_symbol = "_execle", .linux_equiv = "libc:execve(argv+envp)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_execle) },
+        .{ .darwin_symbol = "_copyfile_state_alloc", .linux_equiv = "stub:calloc", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_copyfile_state_alloc) },
+        .{ .darwin_symbol = "_copyfile_state_free", .linux_equiv = "stub:free", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_copyfile_state_free) },
+        .{ .darwin_symbol = "_copyfile_state_get", .linux_equiv = "stub:ENOSYS", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_copyfile_state_get) },
+        .{ .darwin_symbol = "_getattrlist", .linux_equiv = "stub:ENOSYS", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_getattrlist) },
+        .{ .darwin_symbol = "_fgetattrlist", .linux_equiv = "stub:ENOSYS", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_fgetattrlist) },
+        .{ .darwin_symbol = "___modti3", .linux_equiv = "reimplemented", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_modti3) },
+        .{ .darwin_symbol = "___sincospi_stret", .linux_equiv = "reimplemented:sin/cos(pi*x)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_sincospi_stret) },
+        .{ .darwin_symbol = "__NSGetMachExecuteHeader", .linux_equiv = "reimplemented:image base", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_NSGetMachExecuteHeader) },
+        .{ .darwin_symbol = "_proc_pidpath", .linux_equiv = "reimplemented:/proc/self/exe", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_proc_pidpath) },
+        .{ .darwin_symbol = "_task_set_exception_ports", .linux_equiv = "stub:KERN_FAILURE", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_task_exception_ports) },
+        .{ .darwin_symbol = "_task_swap_exception_ports", .linux_equiv = "stub:KERN_FAILURE", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_task_exception_ports) },
+        .{ .darwin_symbol = "_vm_region_recurse_64", .linux_equiv = "stub:KERN_FAILURE", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_vm_region_recurse_64) },
+        .{ .darwin_symbol = "_unw_getcontext", .linux_equiv = "stub:-1 (loader has its own unwind)", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_unw_getcontext) },
+        .{ .darwin_symbol = "_unw_init_local", .linux_equiv = "stub:-1", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_unw_init_local) },
+        .{ .darwin_symbol = "_unw_step", .linux_equiv = "stub:-1", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_unw_step) },
+        .{ .darwin_symbol = "_unw_get_reg", .linux_equiv = "stub:-1", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_unw_get_reg) },
+        .{ .darwin_symbol = "_unw_set_reg", .linux_equiv = "stub:-1", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_unw_set_reg) },
+        .{ .darwin_symbol = "_unw_get_proc_name", .linux_equiv = "stub:-1", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_unw_get_proc_name) },
+        .{ .darwin_symbol = "_CC_MD5_Init", .linux_equiv = "reimplemented:zig MD5", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CC_MD5_Init) },
+        .{ .darwin_symbol = "_CC_MD5_Update", .linux_equiv = "reimplemented:zig MD5", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CC_MD5_Update) },
+        .{ .darwin_symbol = "_CC_MD5_Final", .linux_equiv = "reimplemented:zig MD5", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CC_MD5_Final) },
+        .{ .darwin_symbol = "_CC_SHA1_Init", .linux_equiv = "reimplemented:zig SHA1", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CC_SHA1_Init) },
+        .{ .darwin_symbol = "_CC_SHA1_Update", .linux_equiv = "reimplemented:zig SHA1", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CC_SHA1_Update) },
+        .{ .darwin_symbol = "_CC_SHA1_Final", .linux_equiv = "reimplemented:zig SHA1", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CC_SHA1_Final) },
+        .{ .darwin_symbol = "_CC_SHA256_Init", .linux_equiv = "reimplemented:zig SHA256", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CC_SHA256_Init) },
+        .{ .darwin_symbol = "_CC_SHA256_Update", .linux_equiv = "reimplemented:zig SHA256", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CC_SHA256_Update) },
+        .{ .darwin_symbol = "_CC_SHA256_Final", .linux_equiv = "reimplemented:zig SHA256", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CC_SHA256_Final) },
+        .{ .darwin_symbol = "_CC_SHA384_Init", .linux_equiv = "reimplemented:zig SHA384", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CC_SHA384_Init) },
+        .{ .darwin_symbol = "_CC_SHA384_Update", .linux_equiv = "reimplemented:zig SHA384", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CC_SHA384_Update) },
+        .{ .darwin_symbol = "_CC_SHA384_Final", .linux_equiv = "reimplemented:zig SHA384", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CC_SHA384_Final) },
+        .{ .darwin_symbol = "_CC_SHA512_Init", .linux_equiv = "reimplemented:zig SHA512", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CC_SHA512_Init) },
+        .{ .darwin_symbol = "_CC_SHA512_Update", .linux_equiv = "reimplemented:zig SHA512", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CC_SHA512_Update) },
+        .{ .darwin_symbol = "_CC_SHA512_Final", .linux_equiv = "reimplemented:zig SHA512", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CC_SHA512_Final) },
+        .{ .darwin_symbol = "____tolower_l", .linux_equiv = "reimplemented:default table", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_tolower_l) },
+        .{ .darwin_symbol = "____toupper_l", .linux_equiv = "reimplemented:default table", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_toupper_l) },
         .{ .darwin_symbol = "_setuid", .linux_equiv = "deny:EPERM", .status = .THIN_SHIM, .address = @intFromPtr(&shim_deny_privilege_change) },
         .{ .darwin_symbol = "_setgid", .linux_equiv = "deny:EPERM", .status = .THIN_SHIM, .address = @intFromPtr(&shim_deny_privilege_change) },
         .{ .darwin_symbol = "_seteuid", .linux_equiv = "deny:EPERM", .status = .THIN_SHIM, .address = @intFromPtr(&shim_deny_privilege_change) },
@@ -7717,6 +8036,7 @@ fn shim_setitimer(which: c_int, darwin_new: ?*const DarwinItimerval, darwin_old:
 
 // ---- guest environ: point direct readers at the constructed envp block ----
 pub var guest_environ_var: ?[*:null]const ?[*:0]const u8 = null;
+pub var guest_mach_header: usize = 0;
 
 fn shim_extendhfsf2(bits: u16) callconv(.c) f32 {
     record("___extendhfsf2");

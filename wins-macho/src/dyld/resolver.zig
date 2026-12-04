@@ -15,6 +15,10 @@ pub const DepKind = enum {
     DARWIN_SHIM,
     LINUX_NATIVE_LIB,
     WEAK_MISSING,
+    /// Already loaded by an enclosing context (a dlopen'd bundle links
+    /// libruby, which the main process already mapped): share the image
+    /// instead of mapping a second copy with its own globals.
+    PARENT_IMAGE,
 };
 
 pub const LoadedDep = struct {
@@ -48,6 +52,9 @@ pub const DyldContext = struct {
     io: std.Io,
     executable_path: []const u8,
     lib_dirs: []const []const u8 = &.{},
+    /// Enclosing context for a dlopen'd bundle: its already-loaded images are
+    /// reused by basename instead of being mapped a second time.
+    parent: ?*DyldContext = null,
     // dyld environment, read from the guest environment (host env plus --env
     // overrides). Empty means unset. DYLD_LIBRARY_PATH is searched before the
     // image's rpaths and DYLD_FALLBACK_LIBRARY_PATH after the default
@@ -138,6 +145,25 @@ pub const DyldContext = struct {
                 const dep_base = std.fs.path.basename(d.name);
                 const is_leaf_name = d.name.len == dep_base.len;
                 var local_cand: ?[]const u8 = null;
+                // A dlopen'd bundle may name a library the process already
+                // loaded (encdb.bundle links libruby). dyld reuses that image;
+                // mapping a second copy would give the bundle uninitialised
+                // globals (ruby_current_vm_ptr == NULL).
+                if (self.parent) |parent| {
+                    for (parent.images.items, 0..) |pimg, pidx| {
+                        if (std.mem.eql(u8, std.fs.path.basename(pimg.path), dep_base)) {
+                            ord_map[di] = .{ .kind = .PARENT_IMAGE, .image_index = pidx, .name = pimg.path };
+                            try self.deps.append(self.allocator, .{
+                                .requested_name = d.name,
+                                .resolved_path = pimg.path,
+                                .kind = .PARENT_IMAGE,
+                                .image_index = pidx,
+                            });
+                            break;
+                        }
+                    }
+                    if (ord_map[di].kind == .PARENT_IMAGE) continue;
+                }
                 // dyld searches DYLD_LIBRARY_PATH before rpaths for leaf
                 // install names; the corpus --lib-dir farm comes after it.
                 if (is_leaf_name) {
@@ -304,6 +330,7 @@ pub const DyldContext = struct {
         lib_dirs: []const []const u8,
         dyld_library_paths: []const []const u8,
         dyld_fallback_library_paths: []const []const u8,
+        parent: ?*DyldContext,
     ) !*DyldContext {
         const ctx = try allocator.create(DyldContext);
         errdefer allocator.destroy(ctx);
@@ -311,12 +338,21 @@ pub const DyldContext = struct {
         ctx.lib_dirs = lib_dirs;
         ctx.dyld_library_paths = dyld_library_paths;
         ctx.dyld_fallback_library_paths = dyld_fallback_library_paths;
+        ctx.parent = parent;
         const raw = try ctx.readFileAlloc(path);
         errdefer allocator.free(raw);
         const parsed = try parser.parse(allocator, raw);
         const mapped = try mapper.mapImage(allocator, path, parsed);
+        if (std.c.getenv("WINS_MACHO_SHIM_LOG") != null) {
+            std.debug.print("[rt_dlopen] {s} base=0x{x}\n", .{ path, mapped.actual_base });
+        }
         try ctx.loadGraph(mapped);
         try ctx.applyFixupsAndBind();
+        if (std.c.getenv("WINS_MACHO_SHIM_LOG") != null) {
+            for (ctx.resolved_symbols.items) |r| {
+                std.debug.print("[rt_bind] {s} -> 0x{x} ({s})\n", .{ r.symbol, r.address, r.provider });
+            }
+        }
         ctx.runInitializers(0, null, null, null);
         return ctx;
     }
@@ -353,6 +389,7 @@ pub const DyldContext = struct {
                         const target_sym = exp.import_name orelse symbol;
                         switch (dep.kind) {
                             .LOCAL_MACHO => return self.lookupInImageExports(dep.image_index.?, target_sym, depth + 1),
+                            .PARENT_IMAGE => if (self.parent) |parent| return parent.lookupInImageExports(dep.image_index.?, target_sym, depth + 1),
                             .DARWIN_SHIM => if (shims.lookup(target_sym)) |sh| return sh.address,
                             .LINUX_NATIVE_LIB => return shims.lookupNativeLibrarySymbol(dep.name, target_sym),
                             .WEAK_MISSING => return null,
@@ -761,6 +798,14 @@ pub const DyldContext = struct {
                     resolved_addr = self.lookupInImageExports(dep.image_index.?, symbol, 0);
                     status = .NATIVE_MAPPING;
                     linux_equiv = "macho:export_trie";
+                },
+                .PARENT_IMAGE => {
+                    if (self.parent) |parent| {
+                        resolved_addr = parent.lookupInImageExports(dep.image_index.?, symbol, 0);
+                        status = .NATIVE_MAPPING;
+                        linux_equiv = "macho:parent_export_trie";
+                        provider_name = dep.name;
+                    }
                 },
                 .WEAK_MISSING => {
                     if (is_weak) {
