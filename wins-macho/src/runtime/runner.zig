@@ -31,6 +31,44 @@ var guest_gs_block: [4096]u8 align(16) = [_]u8{0} ** 4096;
 var rt_allocator: ?std.mem.Allocator = null;
 var rt_io: ?std.Io = null;
 var rt_lib_dirs: []const []const u8 = &.{};
+var rt_dyld_library_paths: []const []const u8 = &.{};
+var rt_dyld_fallback_paths: []const []const u8 = &.{};
+
+/// Look a variable up in the guest environment: --env overrides first, then
+/// the loader's own environment (which seeds the guest block).
+fn envLookup(overrides: []const []const u8, name: []const u8) ?[]const u8 {
+    for (overrides) |o| {
+        const eq = std.mem.indexOfScalar(u8, o, '=') orelse continue;
+        if (std.mem.eql(u8, o[0..eq], name)) return o[eq + 1 ..];
+    }
+    const env_struct = struct {
+        extern "c" var environ: [*c]const [*c]const u8;
+    };
+    const environ: [*c]const [*c]const u8 = env_struct.environ;
+    var i: usize = 0;
+    while (environ[i] != null) : (i += 1) {
+        const kv = std.mem.span(environ[i]);
+        const eq = std.mem.indexOfScalar(u8, kv, '=') orelse continue;
+        if (std.mem.eql(u8, kv[0..eq], name)) return kv[eq + 1 ..];
+    }
+    return null;
+}
+
+/// Split a colon-separated dyld search path. Empty components are ignored
+/// (dyld treats them as "."); the slices point into the environment, so only
+/// the outer array is allocated.
+fn splitPathList(allocator: std.mem.Allocator, value: ?[]const u8) ![]const []const u8 {
+    const v = value orelse return &.{};
+    var list: std.ArrayList([]const u8) = .empty;
+    defer list.deinit(allocator);
+    var it = std.mem.splitScalar(u8, v, ':');
+    while (it.next()) |part| {
+        if (part.len == 0) continue;
+        try list.append(allocator, part);
+    }
+    if (list.items.len == 0) return &.{};
+    return try allocator.dupe([]const u8, list.items);
+}
 
 var main_dyld: ?*resolver.DyldContext = null;
 
@@ -42,7 +80,7 @@ fn processFlatLookup(symbol: []const u8) ?usize {
 fn rtDlopen(path: [*:0]const u8) callconv(.c) ?*anyopaque {
     const a = rt_allocator orelse return null;
     const io = rt_io orelse return null;
-    const ctx = resolver.DyldContext.openRuntimeLibrary(a, io, std.mem.span(path), rt_lib_dirs) catch return null;
+    const ctx = resolver.DyldContext.openRuntimeLibrary(a, io, std.mem.span(path), rt_lib_dirs, rt_dyld_library_paths, rt_dyld_fallback_paths) catch return null;
     return @ptrCast(ctx);
 }
 
@@ -165,6 +203,13 @@ pub fn runTarget(allocator: std.mem.Allocator, io: std.Io, opts: RunOptions) !c_
     main_dyld = &dyld;
     resolver.flat_lookup_hook = &processFlatLookup;
     dyld.lib_dirs = opts.lib_dirs;
+    // dyld's environment is read from the guest environment (host + --env), the
+    // same variables every macOS binary sees. The slices die with the process.
+    dyld.dyld_library_paths = try splitPathList(allocator, envLookup(opts.envs, "DYLD_LIBRARY_PATH"));
+    dyld.dyld_fallback_library_paths = try splitPathList(allocator, envLookup(opts.envs, "DYLD_FALLBACK_LIBRARY_PATH"));
+    dyld.print_libraries = envLookup(opts.envs, "DYLD_PRINT_LIBRARIES") != null;
+    rt_dyld_library_paths = dyld.dyld_library_paths;
+    rt_dyld_fallback_paths = dyld.dyld_fallback_library_paths;
     defer dyld.deinit();
 
     try dyld.loadGraph(mapped);

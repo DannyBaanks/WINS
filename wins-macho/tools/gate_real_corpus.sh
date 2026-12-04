@@ -680,6 +680,41 @@ else
     bad "lua missing from corpus"
 fi
 
+# 28b. Perl 5.40.1: XS modules through dlopen (@INC baked with the bottle's
+#      /usr/local/opt prefix, rewritten into the corpus), eval through
+#      setjmp/longjmp, SIGALRM, fork/waitpid, ithreads and Time::HiRes.
+PERL="$CORPUS/perl/5.40.1/bin/perl"
+if [ -x "$PERL" ]; then
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PERL" -v 2>/dev/null | sed -n 2p)"
+    case "$out" in
+        "This is perl 5, version 40"*) ok "perl -v: $out" ;;
+        *)                             bad "perl -v: $out" ;;
+    esac
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PERL" -e 'print 1+1' 2>/dev/null | tail -1)"
+    if [ "$out" = "2" ]; then ok "perl -e print 1+1"; else bad "perl arith: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PERL" -e 'my $s="hello world"; $s =~ s/world/perl/; print $s' 2>/dev/null | tail -1)"
+    if [ "$out" = "hello perl" ]; then ok "perl regex substitution"; else bad "perl regex: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PERL" -e 'eval { die "boom" }; print "caught=$@"' 2>/dev/null | head -1)"
+    case "$out" in
+        "caught=boom at -e line 1."*) ok "perl eval/die (longjmp): $out" ;;
+        *)                            bad "perl eval: $out" ;;
+    esac
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PERL" -e '$SIG{ALRM}=sub{print "alarm"; alarm 0}; alarm 1; sleep 3' 2>/dev/null | tail -1)"
+    if [ "$out" = "alarm" ]; then ok "perl SIGALRM handler"; else bad "perl SIGALRM: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PERL" -e 'my $p=fork; if(!$p){exit 7} waitpid($p,0); print $?>>8' 2>/dev/null | tail -1)"
+    if [ "$out" = "7" ]; then ok "perl fork+waitpid"; else bad "perl fork: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PERL" -e 'use JSON::PP; print JSON::PP->new->encode({a=>1})' 2>/dev/null | tail -1)"
+    if [ "$out" = '{"a":1}' ]; then ok "perl JSON::PP (XSLoader -> dlopen List::Util)"; else bad "perl JSON::PP: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PERL" -e 'use Time::HiRes qw(time sleep); my $t=time; sleep 0.2; my $d=time-$t; print($d>=0.15 && $d<1 ? "slept" : "bad")' 2>/dev/null | tail -1)"
+    if [ "$out" = "slept" ]; then ok "perl Time::HiRes sleep"; else bad "perl Time::HiRes: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PERL" -e 'use threads; my $t=threads->create(sub{print "thr"}); $t->join' 2>/dev/null | tail -1)"
+    if [ "$out" = "thr" ]; then ok "perl ithreads create+join"; else bad "perl threads: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$PERL" -e 'print $^O' 2>/dev/null | tail -1)"
+    if [ "$out" = "darwin" ]; then ok "perl \$^O=darwin"; else bad "perl \$^O: $out"; fi
+else
+    bad "perl missing from corpus"
+fi
+
 echo
 # 29. Self-contained fixtures: ObjC runtime, libdispatch, the Foundation
 #     subset and statically linked Swift. No bottle needed; the loader ships
@@ -762,6 +797,45 @@ if [ -x "$ABI/abi_stat" ]; then
     check_dyld "rpath order matters" "pick=20" "$ABI/dyld/rp/host_rev"
     check_dyld "two-level namespace beats a flat interposer" "a=1" "$ABI/dyld/two/host"
     check_dyld "weak import binds 0 when absent" "weak=-1" "$ABI/dyld/weak"
+
+    # DYLD_LIBRARY_PATH / DYLD_FALLBACK_LIBRARY_PATH: a leaf install name that
+    # only the guest environment can locate.
+    run_env() { # label want env...
+        local label="$1" want="$2" out rc
+        shift 2
+        local args=()
+        local kv
+        for kv in "$@"; do args+=(--env "$kv"); done
+        set +e
+        out="$("$LOADER" --quiet --no-evidence "${args[@]}" "$ABI/dyld/env/host" 2>/dev/null)"
+        rc=$?
+        set -e
+        if [ "$rc" -eq 0 ] && [ "$out" = "$want" ]; then
+            ok "dyld $label: $out"
+        else
+            bad "dyld $label: rc=$rc out=$out (want $want)"
+        fi
+    }
+    run_env "DYLD_LIBRARY_PATH" "pick=20" "DYLD_LIBRARY_PATH=$ABI/dyld/env/b"
+    run_env "DYLD_FALLBACK_LIBRARY_PATH" "pick=30" "DYLD_FALLBACK_LIBRARY_PATH=$ABI/dyld/env/c"
+
+    set +e
+    err="$("$LOADER" --quiet --no-evidence "$ABI/dyld/env/host" 2>&1 >/dev/null)"
+    rc=$?
+    set -e
+    case "$err" in
+        *MISSING_DYLIB*) [ "$rc" -ne 0 ] && ok "dyld without DYLD_LIBRARY_PATH: unresolved (rc=$rc)" || bad "dyld negative control: rc=$rc" ;;
+        *)               bad "dyld without DYLD_LIBRARY_PATH: rc=$rc err=$err" ;;
+    esac
+
+    set +e
+    out="$("$LOADER" --quiet --no-evidence --env "DYLD_LIBRARY_PATH=$ABI/dyld/env/a" --env DYLD_PRINT_LIBRARIES=1 "$ABI/dyld/env/host" 2>&1)"
+    rc=$?
+    set -e
+    case "$out" in
+        *"[dyld] libpick.dylib ->"*"pick=10"*) ok "dyld DYLD_PRINT_LIBRARIES" ;;
+        *) bad "dyld DYLD_PRINT_LIBRARIES: rc=$rc $out" ;;
+    esac
 else
     bad "abi suite: build failed (zig cc -target x86_64-macos-none)"
 fi

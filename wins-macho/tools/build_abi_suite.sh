@@ -43,4 +43,14 @@ mkdir -p "$DY/rp/rp1" "$DY/rp/rp2" "$DY/two"
 
 "${CC[@]}" -o "$DY/weak" tests/dyld/weak.c -Wl,-undefined,dynamic_lookup
 
+# DYLD_LIBRARY_PATH / DYLD_FALLBACK_LIBRARY_PATH: a leaf install name (no @rpath)
+# that only the environment can locate. a=10, b=20, c=30.
+mkdir -p "$DY/env/a" "$DY/env/b" "$DY/env/c"
+for pair in a:10 b:20 c:30; do
+    d="${pair%%:*}"; v="${pair##*:}"
+    "${CC[@]}" -dynamiclib -install_name libpick.dylib -DABI_PICK_VALUE="$v" \
+        -o "$DY/env/$d/libpick.dylib" tests/dyld/pick.c
+done
+"${CC[@]}" -o "$DY/env/host" tests/dyld/use_pick.c -L "$DY/env/a" -lpick
+
 echo "abi suite under $OUT"

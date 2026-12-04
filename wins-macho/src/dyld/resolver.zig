@@ -48,6 +48,13 @@ pub const DyldContext = struct {
     io: std.Io,
     executable_path: []const u8,
     lib_dirs: []const []const u8 = &.{},
+    // dyld environment, read from the guest environment (host env plus --env
+    // overrides). Empty means unset. DYLD_LIBRARY_PATH is searched before the
+    // image's rpaths and DYLD_FALLBACK_LIBRARY_PATH after the default
+    // locations, as dyld documents.
+    dyld_library_paths: []const []const u8 = &.{},
+    dyld_fallback_library_paths: []const []const u8 = &.{},
+    print_libraries: bool = false,
     images: std.ArrayList(image.MappedImage),
     owned_raw_buffers: std.ArrayList([]u8),
     owned_paths: std.ArrayList([]const u8),
@@ -129,8 +136,15 @@ pub const DyldContext = struct {
                 // A bottle that ships its own dylib (openssl, zlib, ...) wins
                 // over a host substitute with the same basename.
                 const dep_base = std.fs.path.basename(d.name);
+                const is_leaf_name = d.name.len == dep_base.len;
                 var local_cand: ?[]const u8 = null;
+                // dyld searches DYLD_LIBRARY_PATH before rpaths for leaf
+                // install names; the corpus --lib-dir farm comes after it.
+                if (is_leaf_name) {
+                    local_cand = try self.searchPathDirs(self.dyld_library_paths, dep_base);
+                }
                 for (self.lib_dirs) |ldir| {
+                    if (local_cand != null) break;
                     const cand = try std.fmt.allocPrint(self.allocator, "{s}/{s}", .{ ldir, dep_base });
                     const cz = try self.allocator.dupeZ(u8, cand);
                     const ok = std.c.access(cz.ptr, 0) == 0;
@@ -205,6 +219,9 @@ pub const DyldContext = struct {
                         resolved_opt = null;
                     }
                 }
+                if (resolved_opt == null) {
+                    resolved_opt = try self.searchPathDirs(self.dyld_library_paths, std.fs.path.basename(dep_name));
+                }
                 if (resolved_opt == null and self.lib_dirs.len > 0) {
                     const base = std.fs.path.basename(dep_name);
                     for (self.lib_dirs) |ldir| {
@@ -220,6 +237,12 @@ pub const DyldContext = struct {
                     }
                 }
 
+                if (resolved_opt == null) {
+                    resolved_opt = try self.searchPathDirs(self.dyld_fallback_library_paths, std.fs.path.basename(dep_name));
+                }
+                if (self.print_libraries) {
+                    std.debug.print("[dyld] {s} -> {s}\n", .{ d.name, resolved_opt orelse "(not found)" });
+                }
                 if (std.c.getenv("WINS_MACHO_DEP_LOG") != null) {
                     std.debug.print("[dep] {s} => {?s}\n", .{ dep_name, resolved_opt });
                 }
@@ -279,11 +302,15 @@ pub const DyldContext = struct {
         io: std.Io,
         path: []const u8,
         lib_dirs: []const []const u8,
+        dyld_library_paths: []const []const u8,
+        dyld_fallback_library_paths: []const []const u8,
     ) !*DyldContext {
         const ctx = try allocator.create(DyldContext);
         errdefer allocator.destroy(ctx);
         ctx.* = DyldContext.init(allocator, io, path);
         ctx.lib_dirs = lib_dirs;
+        ctx.dyld_library_paths = dyld_library_paths;
+        ctx.dyld_fallback_library_paths = dyld_fallback_library_paths;
         const raw = try ctx.readFileAlloc(path);
         errdefer allocator.free(raw);
         const parsed = try parser.parse(allocator, raw);
@@ -769,6 +796,19 @@ pub const DyldContext = struct {
             .status = status,
             .linux_equiv = linux_equiv,
         };
+    }
+
+    /// First existing <dir>/<leaf> in `dirs`, or null. The caller owns the path.
+    fn searchPathDirs(self: *DyldContext, dirs: []const []const u8, leaf: []const u8) !?[]const u8 {
+        for (dirs) |dir| {
+            const cand = try std.fmt.allocPrint(self.allocator, "{s}/{s}", .{ dir, leaf });
+            const cz = try self.allocator.dupeZ(u8, cand);
+            const ok = std.c.access(cz.ptr, 0) == 0;
+            self.allocator.free(cz);
+            if (ok) return cand;
+            self.allocator.free(cand);
+        }
+        return null;
     }
 
     fn bindOneSite(self: *DyldContext, img_idx: usize, img: *const image.MappedImage, site: fixups.BindSite) !void {
