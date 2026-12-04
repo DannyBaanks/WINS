@@ -51,6 +51,7 @@ BOTTLES=(
     "mpdecimal|4.0.1.sonoma|bc8fdd21107bda1c93c82f90f4adad05b85d6b7d175df10d0d566a23a7fd5ab5|mpdecimal-4.0.1.sonoma.tar.gz"
     "lua|5.4.7.sonoma|e683482576a98b94e06c2049e874da06b2fe6a27fd6ad1076d280af7c8f9ad8d|lua-5.4.7.sonoma.tar.gz"
     "perl|5.40.1.sonoma|a9f24675258f611a4ef8be7168d9919e9830edd5754385ea15804713d4971458|perl-5.40.1.sonoma.tar.gz"
+    "ruby|3.3.4.sonoma|7eed0e55b0e8bc34828fcd31b3d06d13322bfefd88a2f4bc3b00d8ad1f85e4dc|ruby-3.3.4.sonoma.tar.gz"
 )
 
 fetch_layer() { # formula digest-hex outfile
@@ -134,6 +135,8 @@ check "$PREFIX/lua/5.4.7/bin/lua"              4bd147d4c557de3159716c1f78e54b5b1
 check "$PREFIX/lua/5.4.7/lib/liblua.5.4.7.dylib" ea18486c2f8ace923950c6e52cdc1d6fc47e3b22053f6f6c097fea07f80e2d69
 check "$PREFIX/perl/5.40.1/bin/perl"            a3cf78b449997ef014a98828635a35daf3f2cae4f597e7b1fc417589272efdd0
 check "$PREFIX/perl/5.40.1/lib/perl5/5.40/darwin-thread-multi-2level/CORE/libperl.dylib" f8e443295749641dbfcdb3c11e6357cbdead231a0a762fe01182510c04be4236
+check "$PREFIX/ruby/3.3.4/bin/ruby"              3c46b7efa669ba0ee0cf01800db80d3a67b35a697d5d9c56c036a65a15668b6a
+check "$PREFIX/ruby/3.3.4/lib/libruby.3.3.dylib" 5ca2a1cdc8abbdb6e1fe99aa2b2807bbcceceabc13aea0cb7610bf3323a98066
 
 echo
 echo "corpus ready under $PREFIX"

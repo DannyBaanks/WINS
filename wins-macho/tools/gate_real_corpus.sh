@@ -715,6 +715,40 @@ else
     bad "perl missing from corpus"
 fi
 
+# 28c. Ruby 3.3.4: cores from CoreFoundation, a dlopen'd bundle (encdb) that
+#      must reuse the process's libruby instead of mapping a second copy,
+#      fibers, threads, fork, and CommonCrypto streaming digests.
+RUBY="$CORPUS/ruby/3.3.4/bin/ruby"
+if [ -x "$RUBY" ]; then
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$RUBY" -v 2>/dev/null | head -1)"
+    case "$out" in
+        "ruby 3.3.4"*) ok "ruby -v: $out" ;;
+        *)             bad "ruby -v: $out" ;;
+    esac
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$RUBY" -e 'puts 1+1' 2>/dev/null | tail -1)"
+    if [ "$out" = "2" ]; then ok "ruby -e puts 1+1"; else bad "ruby arith: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$RUBY" -e 's="hello world"; puts s.sub("world","ruby")' 2>/dev/null | tail -1)"
+    if [ "$out" = "hello ruby" ]; then ok "ruby regex"; else bad "ruby regex: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$RUBY" -e 'begin; raise "boom"; rescue => e; puts "caught #{e.message}"; end' 2>/dev/null | tail -1)"
+    if [ "$out" = "caught boom" ]; then ok "ruby begin/rescue"; else bad "ruby rescue: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$RUBY" -e 'require "json"; puts JSON.generate({a:1})' 2>/dev/null | tail -1)"
+    if [ "$out" = '{"a":1}' ]; then ok "ruby JSON extension"; else bad "ruby json: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$RUBY" -e 'require "digest"; puts Digest::SHA256.hexdigest("x")[0,8]' 2>/dev/null | tail -1)"
+    if [ "$out" = "2d711642" ]; then ok "ruby digest SHA256 (CommonCrypto)"; else bad "ruby digest: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$RUBY" -e 'pid=fork{exit 7}; Process.wait(pid); puts $?.exitstatus' 2>/dev/null | tail -1)"
+    if [ "$out" = "7" ]; then ok "ruby fork+wait"; else bad "ruby fork: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$RUBY" -e 't=Thread.new{print "thr"}; t.join' 2>/dev/null | tail -1)"
+    if [ "$out" = "thr" ]; then ok "ruby Thread"; else bad "ruby thread: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$RUBY" -e 'f=Fiber.new{ Fiber.yield 7 }; puts f.resume' 2>/dev/null | tail -1)"
+    if [ "$out" = "7" ]; then ok "ruby Fiber"; else bad "ruby fiber: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$RUBY" -e 'puts Time.at(0).utc.strftime("%Y-%m-%d")' 2>/dev/null | tail -1)"
+    if [ "$out" = "1970-01-01" ]; then ok "ruby Time"; else bad "ruby time: $out"; fi
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$RUBY" -e 'puts RUBY_PLATFORM' 2>/dev/null | tail -1)"
+    if [ "$out" = "x86_64-darwin23" ]; then ok "ruby platform"; else bad "ruby platform: $out"; fi
+else
+    bad "ruby missing from corpus"
+fi
+
 echo
 # 29. Self-contained fixtures: ObjC runtime, libdispatch, the Foundation
 #     subset and statically linked Swift. No bottle needed; the loader ships

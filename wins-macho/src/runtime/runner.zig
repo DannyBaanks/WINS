@@ -80,12 +80,15 @@ fn processFlatLookup(symbol: []const u8) ?usize {
 fn rtDlopen(path: [*:0]const u8) callconv(.c) ?*anyopaque {
     const a = rt_allocator orelse return null;
     const io = rt_io orelse return null;
-    const ctx = resolver.DyldContext.openRuntimeLibrary(a, io, std.mem.span(path), rt_lib_dirs, rt_dyld_library_paths, rt_dyld_fallback_paths) catch return null;
+    const ctx = resolver.DyldContext.openRuntimeLibrary(a, io, std.mem.span(path), rt_lib_dirs, rt_dyld_library_paths, rt_dyld_fallback_paths, main_dyld) catch return null;
     return @ptrCast(ctx);
 }
 
 fn rtDlsym(handle: ?*anyopaque, symbol: [*:0]const u8) callconv(.c) ?*anyopaque {
     const h = handle orelse return null;
+    if (std.c.getenv("WINS_MACHO_SHIM_LOG") != null) {
+        std.debug.print("[rt_dlsym] sym={s}\n", .{std.mem.span(symbol)});
+    }
     const ctx: *resolver.DyldContext = @ptrCast(@alignCast(h));
     const name = std.mem.span(symbol);
     // dlsym takes the C name; Mach-O exports carry a leading underscore.
@@ -213,6 +216,28 @@ pub fn runTarget(allocator: std.mem.Allocator, io: std.Io, opts: RunOptions) !c_
     defer dyld.deinit();
 
     try dyld.loadGraph(mapped);
+    if (std.c.getenv("WINS_MACHO_WATCH_ACTUAL")) |watch_abs| {
+        const a = std.fmt.parseInt(usize, std.mem.span(watch_abs), 0) catch 0;
+        if (a != 0) shims.watchMemory(a, 8);
+    }
+    if (std.c.getenv("WINS_MACHO_WATCH_SYM")) |spec| {
+        const sp = std.mem.span(spec);
+        if (std.mem.indexOfScalar(u8, sp, ':')) |colon| {
+            const img_name = sp[0..colon];
+            const vm = std.fmt.parseInt(usize, sp[colon + 1 ..], 0) catch 0;
+            for (dyld.images.items) |img| {
+                if (std.mem.indexOf(u8, img.path, img_name) != null) {
+                    shims.watchMemory(img.actual_base + vm, 8);
+                    break;
+                }
+            }
+        }
+    }
+    if (std.c.getenv("WINS_MACHO_SHIM_LOG") != null) {
+        for (dyld.images.items) |img| {
+            std.debug.print("[image] {s} base=0x{x} slide=0x{x}\n", .{ img.path, img.actual_base, img.slide });
+        }
+    }
     tracer.record(.DYLIB_GRAPH_READY, "images={d} deps={d}", .{ dyld.images.items.len, dyld.deps.items.len });
     {
         var ranges: [16]signals.ImageRange = undefined;
@@ -395,6 +420,7 @@ pub fn runTarget(allocator: std.mem.Allocator, io: std.Io, opts: RunOptions) !c_
     rt_allocator = allocator;
     rt_io = io;
     rt_lib_dirs = opts.lib_dirs;
+    shims.guest_mach_header = mapped.actual_base;
     shims.setLoaderLibDirs(opts.lib_dirs);
     shims.rt_dlopen_hook = &rtDlopen;
     shims.rt_dlsym_hook = &rtDlsym;
