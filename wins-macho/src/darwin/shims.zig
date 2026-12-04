@@ -4575,6 +4575,84 @@ pub fn shim_setjmp() callconv(.naked) void {
     );
 }
 
+// Darwin sigjmp_buf is jmp_buf (148 B) plus one int holding the saved signal
+// mask, at offset 148. A zero slot means "savemask was 0": siglongjmp then
+// leaves the mask alone, which is what Apple's libc does.
+//
+// The slot holds the *kernel* (Linux) mask. It is written and read only by
+// these two shims -- the guest's sigjmp_buf is opaque -- so no Darwin<->Linux
+// bit translation is needed here, and the syscall avoids calling out of a
+// naked trampoline (LLVM inline asm cannot resolve external call targets).
+pub fn shim_sigsetjmp() callconv(.naked) void {
+    asm volatile (
+        \\movq %%rbx, 0(%%rdi)
+        \\movq %%rbp, 8(%%rdi)
+        \\movq %%r12, 16(%%rdi)
+        \\movq %%r13, 24(%%rdi)
+        \\movq %%r14, 32(%%rdi)
+        \\movq %%r15, 40(%%rdi)
+        \\leaq 8(%%rsp), %%rax
+        \\movq %%rax, 48(%%rdi)
+        \\movq (%%rsp), %%rax
+        \\movq %%rax, 56(%%rdi)
+        \\testl %%esi, %%esi
+        \\jz 2f
+        \\pushq %%rdi
+        \\subq $16, %%rsp
+        \\movl $14, %%eax        // SYS_rt_sigprocmask
+        \\xorl %%edi, %%edi      // how is ignored when set is NULL
+        \\xorl %%esi, %%esi
+        \\movq %%rsp, %%rdx
+        \\movl $8, %%r10d        // sizeof(kernel_sigset_t)
+        \\syscall
+        \\movl (%%rsp), %%eax
+        \\addq $16, %%rsp
+        \\popq %%rdi
+        \\movl %%eax, 148(%%rdi)
+        \\jmp 3f
+        \\2:
+        \\movl $0, 148(%%rdi)
+        \\3:
+        \\xorl %%eax, %%eax
+        \\retq
+    );
+}
+
+pub fn shim_siglongjmp() callconv(.naked) void {
+    asm volatile (
+        \\movl 148(%%rdi), %%eax
+        \\testl %%eax, %%eax
+        \\jz 2f
+        \\pushq %%rdi
+        \\pushq %%rsi
+        \\subq $16, %%rsp
+        \\movl %%eax, (%%rsp)
+        \\movl $14, %%eax        // SYS_rt_sigprocmask
+        \\movl $2, %%edi         // SIG_SETMASK
+        \\movq %%rsp, %%rsi
+        \\xorl %%edx, %%edx
+        \\movl $8, %%r10d
+        \\syscall
+        \\addq $16, %%rsp
+        \\popq %%rsi
+        \\popq %%rdi
+        \\2:
+        \\movl %%esi, %%eax
+        \\testl %%eax, %%eax
+        \\jnz 1f
+        \\movl $1, %%eax
+        \\1:
+        \\movq 0(%%rdi), %%rbx
+        \\movq 8(%%rdi), %%rbp
+        \\movq 16(%%rdi), %%r12
+        \\movq 24(%%rdi), %%r13
+        \\movq 32(%%rdi), %%r14
+        \\movq 40(%%rdi), %%r15
+        \\movq 48(%%rdi), %%rsp
+        \\jmpq *56(%%rdi)
+    );
+}
+
 pub fn shim_longjmp() callconv(.naked) void {
     asm volatile (
         \\movl %%esi, %%eax
@@ -6709,8 +6787,8 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "__setjmp", .linux_equiv = "reimplemented:darwin_setjmp_x86_64", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_setjmp) },
         .{ .darwin_symbol = "_longjmp", .linux_equiv = "reimplemented:darwin_longjmp_x86_64", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_longjmp) },
         .{ .darwin_symbol = "__longjmp", .linux_equiv = "reimplemented:darwin_longjmp_x86_64", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_longjmp) },
-        .{ .darwin_symbol = "_sigsetjmp", .linux_equiv = "reimplemented:darwin_setjmp_x86_64 (mask ignored)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_setjmp) },
-        .{ .darwin_symbol = "_siglongjmp", .linux_equiv = "reimplemented:darwin_longjmp_x86_64 (mask ignored)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_longjmp) },
+        .{ .darwin_symbol = "_sigsetjmp", .linux_equiv = "reimplemented:darwin_sigsetjmp_x86_64 (mask at env[37])", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_sigsetjmp) },
+        .{ .darwin_symbol = "_siglongjmp", .linux_equiv = "reimplemented:darwin_siglongjmp_x86_64 (restores env[37])", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_siglongjmp) },
         .{ .darwin_symbol = "_qsort_r", .linux_equiv = "libc:qsort_r(bsd_to_gnu)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_qsort_r) },
         .{ .darwin_symbol = "_strerror_r", .linux_equiv = "reimplemented:xsi_strerror_r", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_strerror_r) },
         .{ .darwin_symbol = "_sigemptyset", .linux_equiv = "reimplemented:darwin_sigset32", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_sigemptyset) },
