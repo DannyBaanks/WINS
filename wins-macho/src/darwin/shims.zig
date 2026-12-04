@@ -2669,8 +2669,41 @@ fn shim_sysctl(name: [*]c_int, namelen: c_uint, oldp: ?*anyopaque, oldlenp: ?*us
             else => {},
         }
     }
+    if (namelen >= 2 and name[0] == 1) { // CTL_KERN
+        const value: ?[]const u8 = switch (name[1]) {
+            1 => "Darwin", // KERN_OSTYPE
+            2 => "24.6.0", // KERN_OSRELEASE
+            else => null,
+        };
+        if (value) |v| {
+            const need = v.len + 1;
+            if (oldlenp) |lp| {
+                if (oldp) |op| {
+                    if (lp.* < need) {
+                        __errno_location().* = 12; // ENOMEM
+                        errno.note(-1);
+                        return -1;
+                    }
+                    const dst: [*]u8 = @ptrCast(op);
+                    @memcpy(dst[0..v.len], v);
+                    dst[v.len] = 0;
+                }
+                lp.* = need;
+                return 0;
+            }
+            __errno_location().* = 22;
+            errno.note(-1);
+            return -1;
+        }
+    }
+    if (namelen >= 2 and name[0] == 1 and name[1] == 115) { // KERN_PROC? not supported
+        __errno_location().* = 2;
+        errno.note(-1);
+        return -1;
+    }
     // Darwin CTL_* MIB values do not match Linux; refuse instead of lying.
     __errno_location().* = 2; // ENOENT
+    errno.note(-1);
     return -1;
 }
 
@@ -2719,6 +2752,8 @@ fn shim_getnameinfo(addr: ?*const anyopaque, addrlen: u32, host: ?[*]u8, hostlen
 
 fn shim_pthread_cond_timedwait_relative(cond: *anyopaque, mutex: *anyopaque, rel: ?*const anyopaque) callconv(.c) c_int {
     record("_pthread_cond_timedwait_relative_np");
+    ensureCondInit(cond);
+    ensureMutexInit(mutex);
     var now: std.c.timespec = undefined;
     _ = clock_gettime(0, &now); // CLOCK_REALTIME
     var deadline = now;
@@ -2731,7 +2766,12 @@ fn shim_pthread_cond_timedwait_relative(cond: *anyopaque, mutex: *anyopaque, rel
             deadline.nsec -= 1_000_000_000;
         }
     }
-    return pthread_cond_timedwait(cond, mutex, &deadline);
+    const rc = pthread_cond_timedwait(cond, mutex, &deadline);
+    if (rc != 0 and shim_log_enabled) {
+        const cq: [*]const u32 = @ptrCast(@alignCast(cond));
+        std.debug.print("[cond_timedwait_rel] rc={d} cond0=0x{x} cond1=0x{x}\n", .{ rc, cq[0], cq[1] });
+    }
+    return if (rc == 0) 0 else linuxErrnoToDarwin(rc);
 }
 
 fn shim_res_fail() callconv(.c) c_int {
@@ -5197,19 +5237,31 @@ pub fn shim_pthread_cond_init(cond: *anyopaque, attr: ?*const anyopaque) callcon
 
 pub fn shim_pthread_cond_destroy(cond: *anyopaque) callconv(.c) c_int {
     record("_pthread_cond_destroy");
-    return pthread_cond_destroy(cond);
+    // A statically-initialised Darwin cond still carries its signature and was
+    // never waited on, so glibc would reject it with EINVAL. Normalise first.
+    ensureCondInit(cond);
+    const rc = pthread_cond_destroy(cond);
+    if (rc != 0 and shim_log_enabled) {
+        const q: [*]const u32 = @ptrCast(@alignCast(cond));
+        std.debug.print("[cond_destroy] rc={d} w0=0x{x} w1=0x{x}\n", .{ rc, q[0], q[1] });
+    }
+    return rc;
 }
 
 pub fn shim_pthread_cond_timedwait(cond: *anyopaque, mutex: *anyopaque, abstime: *const anyopaque) callconv(.c) c_int {
     record("_pthread_cond_timedwait");
     ensureCondInit(cond);
-    return pthread_cond_timedwait(cond, mutex, abstime);
+    ensureMutexInit(mutex);
+    const rc = pthread_cond_timedwait(cond, mutex, abstime);
+    return if (rc == 0) 0 else linuxErrnoToDarwin(rc);
 }
 
 pub fn shim_pthread_cond_wait(cond: *anyopaque, mutex: *anyopaque) callconv(.c) c_int {
     record("_pthread_cond_wait");
     ensureCondInit(cond);
-    return pthread_cond_wait(cond, mutex);
+    ensureMutexInit(mutex);
+    const rc = pthread_cond_wait(cond, mutex);
+    return if (rc == 0) 0 else linuxErrnoToDarwin(rc);
 }
 
 pub fn shim_pthread_cond_signal(cond: *anyopaque) callconv(.c) c_int {
