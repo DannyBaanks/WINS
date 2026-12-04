@@ -817,6 +817,20 @@ pub const DyldContext = struct {
             }
         }
 
+        if (resolved_addr == null and is_weak) {
+            // A weak reference still binds to a definition when one exists in
+            // any loaded image; only a genuinely absent symbol becomes 0.
+            for (self.images.items, 0..) |loaded, li| {
+                if (self.lookupInImageExports(li, symbol, 0)) |addr| {
+                    resolved_addr = addr;
+                    provider_name = loaded.path;
+                    status = .NATIVE_MAPPING;
+                    linux_equiv = "macho:weak_lookup";
+                    break;
+                }
+            }
+        }
+
         if (resolved_addr == null) {
             if (is_weak) {
                 resolved_addr = 0;

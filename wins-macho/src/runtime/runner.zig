@@ -286,6 +286,14 @@ pub fn runTarget(allocator: std.mem.Allocator, io: std.Io, opts: RunOptions) !c_
     };
     tracer.record(.FIXUPS_APPLIED, "images={d}", .{dyld.images.items.len});
     tracer.record(.IMPORTS_RESOLVED, "symbols={d}", .{dyld.resolved_symbols.items.len});
+    if (std.c.getenv("WINS_MACHO_SYM_FIND")) |needle| {
+        const nd = std.mem.span(needle);
+        for (dyld.resolved_symbols.items) |r| {
+            if (std.mem.indexOf(u8, r.symbol, nd) != null) {
+                std.debug.print("[bind] {s} -> 0x{x} provider={s} status={s}\n", .{ r.symbol, r.address, r.provider, @tagName(r.status) });
+            }
+        }
+    }
 
     if (opts.inspect_only) {
         if (opts.write_evidence) {
