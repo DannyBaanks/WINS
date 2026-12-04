@@ -104,6 +104,11 @@ pub fn parseBindOpcodes(allocator: std.mem.Allocator, data: []const u8, is_weak_
     var symbol: []const u8 = "";
     var addend: i64 = 0;
     var bind_type: u8 = types.BIND_TYPE_POINTER;
+    // BIND_OPCODE_SET_SYMBOL_TRAILING_FLAGS_IMM carries the per-symbol flags;
+    // bit 0 is BIND_SYMBOL_FLAGS_WEAK_IMPORT. Without it a weak import in the
+    // regular bind stream looks like a hard reference and the image fails to
+    // load, while dyld binds it to 0.
+    var weak_import = false;
 
     while (c < data.len) {
         const byte = data[c];
@@ -131,6 +136,7 @@ pub fn parseBindOpcodes(allocator: std.mem.Allocator, data: []const u8, is_weak_
                 }
             },
             types.BIND_OPCODE_SET_SYMBOL_TRAILING_FLAGS_IMM => {
+                weak_import = (imm & 0x1) != 0;
                 const nul = std.mem.indexOfScalarPos(u8, data, c, 0) orelse return error.MalformedOpcode;
                 symbol = data[c..nul];
                 c = nul + 1;
@@ -153,7 +159,7 @@ pub fn parseBindOpcodes(allocator: std.mem.Allocator, data: []const u8, is_weak_
                     .symbol = symbol,
                     .addend = addend,
                     .bind_type = bind_type,
-                    .is_weak = is_weak_stream,
+                    .is_weak = is_weak_stream or weak_import,
                 });
                 seg_offset +%= @sizeOf(u64);
             },
@@ -165,7 +171,7 @@ pub fn parseBindOpcodes(allocator: std.mem.Allocator, data: []const u8, is_weak_
                     .symbol = symbol,
                     .addend = addend,
                     .bind_type = bind_type,
-                    .is_weak = is_weak_stream,
+                    .is_weak = is_weak_stream or weak_import,
                 });
                 const delta = try exports.readUleb128(data, &c);
                 seg_offset +%= @sizeOf(u64) +% delta;
@@ -178,7 +184,7 @@ pub fn parseBindOpcodes(allocator: std.mem.Allocator, data: []const u8, is_weak_
                     .symbol = symbol,
                     .addend = addend,
                     .bind_type = bind_type,
-                    .is_weak = is_weak_stream,
+                    .is_weak = is_weak_stream or weak_import,
                 });
                 seg_offset +%= @as(u64, imm + 1) * @sizeOf(u64);
             },
@@ -194,7 +200,7 @@ pub fn parseBindOpcodes(allocator: std.mem.Allocator, data: []const u8, is_weak_
                         .symbol = symbol,
                         .addend = addend,
                         .bind_type = bind_type,
-                        .is_weak = is_weak_stream,
+                        .is_weak = is_weak_stream or weak_import,
                     });
                     seg_offset +%= @sizeOf(u64) +% skip;
                 }

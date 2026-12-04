@@ -720,6 +720,52 @@ run_fixture target_g_swift 42 ""
 run_fixture target_i_swift_runtime 0 "swift_runtime_ok total=42 deinit=3"
 run_fixture target_j_swift_stdlib 0 "swift_stdlib_ok wins-swift: 60 okVal=21"
 
+# 30. Darwin ABI conformance suite: each tests/abi program asserts struct
+#     layouts, constants and loader semantics (errno, signals+siginfo, jmp_buf,
+#     sockets/kqueue, sysctl/mounts/rusage, dlopen+dladdr). Built on demand with
+#     zig cc; no bottle corpus needed. Then the dyld resolution fixtures.
+ABI="$ROOT/zig-out/abi-suite"
+if [ ! -x "$ABI/abi_stat" ]; then
+    "$ROOT/tools/build_abi_suite.sh" >/dev/null 2>&1 || true
+fi
+if [ -x "$ABI/abi_stat" ]; then
+    for prog in abi_stat abi_errno abi_signal abi_jmp abi_socket abi_sysctl; do
+        set +e
+        out="$("$LOADER" --quiet --no-evidence "$ABI/$prog" 2>&1)"
+        rc=$?
+        set -e
+        if [ "$rc" -eq 0 ]; then
+            ok "abi $prog: ${out##*$'\n'}"
+        else
+            bad "abi $prog: rc=$rc $out"
+        fi
+    done
+    set +e
+    out="$("$LOADER" --quiet --no-evidence "$ABI/abi_dlopen" "$ABI/libabi.dylib" 2>&1)"
+    rc=$?
+    set -e
+    if [ "$rc" -eq 0 ]; then ok "abi abi_dlopen: ${out##*$'\n'}"; else bad "abi abi_dlopen: rc=$rc $out"; fi
+
+    check_dyld() { # label expected binary
+        local label="$1" want="$2" file="$3" out rc
+        set +e
+        out="$("$LOADER" --quiet --no-evidence "$file" 2>&1)"
+        rc=$?
+        set -e
+        if [ "$rc" -eq 0 ] && [ "$out" = "$want" ]; then
+            ok "dyld $label: $out"
+        else
+            bad "dyld $label: rc=$rc out=$out (want $want)"
+        fi
+    }
+    check_dyld "rpath precedence" "pick=10" "$ABI/dyld/rp/host"
+    check_dyld "rpath order matters" "pick=20" "$ABI/dyld/rp/host_rev"
+    check_dyld "two-level namespace beats a flat interposer" "a=1" "$ABI/dyld/two/host"
+    check_dyld "weak import binds 0 when absent" "weak=-1" "$ABI/dyld/weak"
+else
+    bad "abi suite: build failed (zig cc -target x86_64-macos-none)"
+fi
+
 echo
 if [ "$fails" -ne 0 ]; then echo "GATE FAILED ($fails)"; exit 1; fi
 echo "GATE PASSED"

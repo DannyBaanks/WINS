@@ -1662,6 +1662,24 @@ fn shim_arc4random() callconv(.c) u32 {
     return val;
 }
 
+fn sysctlCopyString(oldp: ?*anyopaque, oldlenp: ?*usize, value: []const u8) c_int {
+    const need = value.len + 1;
+    if (oldlenp) |lp| {
+        if (oldp) |op| {
+            if (lp.* < need) {
+                __errno_location().* = 12; // ENOMEM
+                errno.note(-1);
+                return -1;
+            }
+            const dst: [*]u8 = @ptrCast(op);
+            @memcpy(dst[0..value.len], value);
+            dst[value.len] = 0;
+        }
+        lp.* = need;
+    }
+    return 0;
+}
+
 fn shim_sysctlbyname(
     name: [*:0]const u8,
     oldp: ?*anyopaque,
@@ -1686,8 +1704,19 @@ fn shim_sysctlbyname(
         const pages = sysconf(85); // _SC_PHYS_PAGES on Linux
         const psize = sysconf(30); // _SC_PAGESIZE on Linux
         val64 = if (pages > 0 and psize > 0) @as(u64, @intCast(pages)) * @as(u64, @intCast(psize)) else 0;
+    } else if (std.mem.eql(u8, n, "kern.ostype")) {
+        return sysctlCopyString(oldp, oldlenp, "Darwin");
+    } else if (std.mem.eql(u8, n, "kern.osrelease")) {
+        // Synthetic Sonoma-class Darwin release: guests compare versions, and
+        // the Linux kernel string ("6.8.0-45-generic") would fail those parses.
+        return sysctlCopyString(oldp, oldlenp, "24.6.0");
+    } else if (std.mem.eql(u8, n, "kern.hostname")) {
+        var hbuf: [256]u8 = undefined;
+        const hn: []const u8 = if (gethostname(&hbuf, hbuf.len) == 0) std.mem.sliceTo(&hbuf, 0) else "localhost";
+        return sysctlCopyString(oldp, oldlenp, hn);
     } else {
         __errno_location().* = 2; // ENOENT
+        errno.note(-1);
         return -1;
     }
 
@@ -1696,6 +1725,7 @@ fn shim_sysctlbyname(
         if (oldp) |op| {
             if (lp.* < need) {
                 __errno_location().* = 12; // ENOMEM
+                errno.note(-1);
                 return -1;
             }
             if (is_32) {
@@ -4312,6 +4342,8 @@ fn shim_getrusage(who: c_int, out: *DarwinRusage) callconv(.c) c_int {
     out.ru_utime = .{ .tv_sec = lx.ru_utime.tv_sec, .tv_usec = @truncate(lx.ru_utime.tv_usec), ._pad = 0 };
     out.ru_stime = .{ .tv_sec = lx.ru_stime.tv_sec, .tv_usec = @truncate(lx.ru_stime.tv_usec), ._pad = 0 };
     out.ru_counters = lx.ru_counters;
+    // Linux reports ru_maxrss in KiB, Darwin in bytes (all other counters match).
+    out.ru_counters[0] *= 1024;
     return 0;
 }
 
