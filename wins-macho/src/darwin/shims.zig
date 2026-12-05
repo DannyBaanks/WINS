@@ -1721,6 +1721,27 @@ fn shim_sysctlbyname(
         // Synthetic Sonoma-class Darwin release: guests compare versions, and
         // the Linux kernel string ("6.8.0-45-generic") would fail those parses.
         return sysctlCopyString(oldp, oldlenp, "24.6.0");
+    } else if (std.mem.eql(u8, n, "machdep.cpu.brand_string")) {
+        return sysctlCopyString(oldp, oldlenp, "x86_64 Virtual CPU");
+    } else if (std.mem.eql(u8, n, "hw.model")) {
+        return sysctlCopyString(oldp, oldlenp, "x86_64");
+    } else if (std.mem.eql(u8, n, "hw.cpufrequency")) {
+        val64 = 2_600_000_000;
+    } else if (std.mem.eql(u8, n, "hw.cachelinesize")) {
+        val64 = 64;
+        is_32 = true;
+    } else if (std.mem.eql(u8, n, "hw.l1icachesize")) {
+        val64 = 32768;
+        is_32 = true;
+    } else if (std.mem.eql(u8, n, "hw.l2cachesize")) {
+        val64 = 262144;
+        is_32 = true;
+    } else if (std.mem.eql(u8, n, "hw.l3cachesize")) {
+        val64 = 8_388_608;
+        is_32 = true;
+    } else if (std.mem.eql(u8, n, "hw.packages") or std.mem.eql(u8, n, "machdep.cpu.core_count")) {
+        val64 = 1;
+        is_32 = true;
     } else if (std.mem.eql(u8, n, "kern.hostname")) {
         var hbuf: [256]u8 = undefined;
         const hn: []const u8 = if (gethostname(&hbuf, hbuf.len) == 0) std.mem.sliceTo(&hbuf, 0) else "localhost";
@@ -6170,10 +6191,6 @@ fn shim_vm_deallocate() callconv(.c) c_int {
     record("_vm_deallocate");
     return 0; // KERN_SUCCESS
 }
-fn shim_host_processor_info() callconv(.c) c_int {
-    record("_host_processor_info");
-    return 5; // KERN_FAILURE
-}
 fn shim_host_statistics() callconv(.c) c_int {
     record("_host_statistics");
     return 5;
@@ -6612,6 +6629,35 @@ fn shim_ulock_wait(op: u32, addr: ?*anyopaque, value: u64, timeout_us: u32) call
     const sr: isize = @bitCast(@as(usize, r));
     if (sr == 0) return 0;
     return @intCast(-sr);
+}
+
+// host_processor_info(PROCESSOR_INFO_ARRAY): ncpu * 4 load counters
+// (user, system, idle, nice). The array is malloc'd; vm_deallocate is a stub.
+fn shim_host_processor_info(
+    host: u32,
+    flavor: u32,
+    out_count: ?*u32,
+    out_info: ?*?[*]u32,
+    out_info_cnt: ?*u32,
+) callconv(.c) c_int {
+    record("_host_processor_info");
+    _ = host;
+    if (flavor != 2) return 4; // KERN_INVALID_ARGUMENT
+    const cpus = sysconf(84); // _SC_NPROCESSORS_ONLN
+    const ncpu: u32 = if (cpus > 0) @intCast(cpus) else 1;
+    const n = ncpu * 4;
+    const mem = malloc(@as(usize, n) * @sizeOf(u32)) orelse return 3; // KERN_NO_SPACE
+    const arr: [*]u32 = @ptrCast(@alignCast(mem));
+    for (0..ncpu) |i| {
+        arr[i * 4 + 0] = 0; // CPU_STATE_USER
+        arr[i * 4 + 1] = 0; // CPU_STATE_SYSTEM
+        arr[i * 4 + 2] = 0; // CPU_STATE_IDLE
+        arr[i * 4 + 3] = 0; // CPU_STATE_NICE
+    }
+    if (out_count) |c| c.* = ncpu;
+    if (out_info) |p| p.* = arr;
+    if (out_info_cnt) |c| c.* = n;
+    return 0; // KERN_SUCCESS
 }
 
 fn shim_chkstk_darwin() callconv(.naked) void {
@@ -8182,7 +8228,7 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_mach_host_self", .linux_equiv = "stub:0x303", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_mach_host_self) },
         .{ .darwin_symbol = "_posix_spawn_file_actions_addinherit_np", .linux_equiv = "stub:0", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_posix_spawn_file_actions_addinherit_np) },
         .{ .darwin_symbol = "_vm_deallocate", .linux_equiv = "stub:KERN_SUCCESS", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_vm_deallocate) },
-        .{ .darwin_symbol = "_host_processor_info", .linux_equiv = "stub:KERN_FAILURE", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_host_processor_info) },
+        .{ .darwin_symbol = "_host_processor_info", .linux_equiv = "reimplemented:sysconf ncpu", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_host_processor_info) },
         .{ .darwin_symbol = "_host_statistics", .linux_equiv = "stub:KERN_FAILURE", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_host_statistics) },
         .{ .darwin_symbol = "_task_info", .linux_equiv = "stub:KERN_FAILURE", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_task_info) },
         .{ .darwin_symbol = "_sscanf_l", .linux_equiv = "libc:vsscanf", .status = .THIN_SHIM, .address = @intFromPtr(&shim_sscanf_l) },
