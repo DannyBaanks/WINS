@@ -756,10 +756,23 @@ NODE="$CORPUS/node/22.4.0/bin/node"
 LIBCXX_DIR="$ROOT/zig-out/libcxx"
 if [ -x "$NODE" ]; then
     if [ ! -f "$LIBCXX_DIR/libc++.1.dylib" ]; then
-        "$ROOT/tools/build_libcxx_darwin.sh" "$LIBCXX_DIR" >/dev/null 2>&1 || true
+        if ! "$ROOT/tools/build_libcxx_darwin.sh" "$LIBCXX_DIR" >/tmp/wins-libcxx.log 2>&1; then
+            echo "INFO  libc++ build failed: $(tail -2 /tmp/wins-libcxx.log | tr '\n' ' ')"
+        fi
     fi
     if [ -f "$LIBCXX_DIR/libc++.1.dylib" ]; then
-        nrun() { "$LOADER" --quiet --no-evidence --lib-dir "$LIBCXX_DIR" --lib-dir "$CORPUS/lib" "$NODE" -e "$1" 2>/dev/null; }
+        nrun() {
+            local code="$1" out rc
+            set +e
+            out="$("$LOADER" --quiet --no-evidence --lib-dir "$LIBCXX_DIR" --lib-dir "$CORPUS/lib" "$NODE" -e "$code" 2>/tmp/wins-node.err)"
+            rc=$?
+            set -e
+            if [ "$rc" -ne 0 ]; then
+                printf 'rc=%d %s\n' "$rc" "$(head -2 /tmp/wins-node.err | tr '\n' ' ')"
+            else
+                printf '%s\n' "$out"
+            fi
+        }
         out="$(nrun 'console.log(process.version)' | tail -1)"
         if [ "$out" = "v22.4.0" ]; then ok "node -v: $out"; else bad "node -v: $out"; fi
         out="$(nrun 'console.log(1+1)' | tail -1)"
