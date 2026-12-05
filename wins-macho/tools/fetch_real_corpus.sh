@@ -55,6 +55,8 @@ BOTTLES=(
     "node|22.4.0.sonoma|4df40c3074ac6bbfb0f07b656eda5cc31d9e8b0a46500d84232b6497bfa5cbae|node-22.4.0.sonoma.tar.gz"
     # Node 22.4.0 target: its bottles are pinned, but it is not runnable yet
     # (the loader has no Apple libc++). See docs/GAP_2026-12-02.md.
+    # Node 22.4.0 links c-ares as well.
+    "c-ares|1.34.1.sonoma|e6ec6ba976280323c5201481ca2fcc9e8535203d0172726e3220e212a3e8e00e|c-ares-1.34.1.sonoma.tar.gz"
     "libuv|1.48.0.sonoma|06b2dfb049b8962aab284b4e79f6c930a511a6d91e70055e3ee2ac8c53a36109|libuv-1.48.0.sonoma.tar.gz"
     "icu4c|74.2.sonoma|ac4fb9cc76372d8ad8dff5c740ff2b5b6287a5303de625dd865e7afccbfd6b70|icu4c-74.2.sonoma.tar.gz"
 )
@@ -142,6 +144,7 @@ check "$PREFIX/perl/5.40.1/bin/perl"            a3cf78b449997ef014a98828635a35da
 check "$PREFIX/perl/5.40.1/lib/perl5/5.40/darwin-thread-multi-2level/CORE/libperl.dylib" f8e443295749641dbfcdb3c11e6357cbdead231a0a762fe01182510c04be4236
 check "$PREFIX/ruby/3.3.4/bin/ruby"              3c46b7efa669ba0ee0cf01800db80d3a67b35a697d5d9c56c036a65a15668b6a
 check "$PREFIX/ruby/3.3.4/lib/libruby.3.3.dylib" 5ca2a1cdc8abbdb6e1fe99aa2b2807bbcceceabc13aea0cb7610bf3323a98066
+check "$PREFIX/c-ares/1.34.1/lib/libcares.2.19.1.dylib" e089762780e6485535d44b696542028183a69fb712a66e9e55191acdcc59f81f
 
 echo
 echo "corpus ready under $PREFIX"
