@@ -749,6 +749,60 @@ else
     bad "ruby missing from corpus"
 fi
 
+# 28d. Node 22.4.0: the first C++ guest. /usr/lib/libc++.1.dylib ships with the
+#      macOS SDK, so the gate cross-builds Apple's libc++ once (Zig + sparse
+#      clone) and passes it as an extra --lib-dir ahead of the corpus.
+NODE="$CORPUS/node/22.4.0/bin/node"
+LIBCXX_DIR="$ROOT/zig-out/libcxx"
+if [ -x "$NODE" ]; then
+    if [ ! -f "$LIBCXX_DIR/libc++.1.dylib" ]; then
+        if ! "$ROOT/tools/build_libcxx_darwin.sh" "$LIBCXX_DIR" >/tmp/wins-libcxx.log 2>&1; then
+            echo "INFO  libc++ build failed: $(tail -2 /tmp/wins-libcxx.log | tr '\n' ' ')"
+        fi
+    fi
+    if [ -f "$LIBCXX_DIR/libc++.1.dylib" ]; then
+        nrun() {
+            local code="$1" out rc
+            set +e
+            out="$("$LOADER" --quiet --no-evidence --lib-dir "$LIBCXX_DIR" --lib-dir "$CORPUS/lib" "$NODE" -e "$code" 2>/tmp/wins-node.err)"
+            rc=$?
+            set -e
+            if [ "$rc" -ne 0 ]; then
+                printf 'rc=%d %s\n' "$rc" "$(head -2 /tmp/wins-node.err | tr '\n' ' ')"
+            else
+                printf '%s\n' "$out"
+            fi
+        }
+        out="$(nrun 'console.log(process.version)' | tail -1)"
+        if [ "$out" = "v22.4.0" ]; then ok "node -v: $out"; else bad "node -v: $out"; fi
+        out="$(nrun 'console.log(1+1)' | tail -1)"
+        if [ "$out" = "2" ]; then ok "node console.log(1+1)"; else bad "node arith: $out"; fi
+        out="$(nrun 'console.log(JSON.stringify({a:1}))' | tail -1)"
+        if [ "$out" = '{"a":1}' ]; then ok "node JSON"; else bad "node JSON: $out"; fi
+        out="$(nrun 'const fs=require("fs"); fs.writeFileSync("/tmp/wins-node.txt","hi"); console.log(fs.readFileSync("/tmp/wins-node.txt","utf8"))' | tail -1)"
+        if [ "$out" = "hi" ]; then ok "node fs write/read"; else bad "node fs: $out"; fi
+        out="$(nrun 'console.log(require("crypto").createHash("sha256").update("x").digest("hex").slice(0,8))' | tail -1)"
+        if [ "$out" = "2d711642" ]; then ok "node crypto sha256 (bottle OpenSSL)"; else bad "node crypto: $out"; fi
+        out="$(nrun 'console.log(require("os").cpus().length)' | tail -1)"
+        case "$out" in
+            ''|*[!0-9]*) bad "node os.cpus: $out" ;;
+            *) [ "$out" -gt 0 ] && ok "node os.cpus: $out CPUs" || bad "node os.cpus: $out" ;;
+        esac
+        out="$(nrun 'new Promise(r=>setTimeout(r,10)).then(()=>console.log("promise"))' | tail -1)"
+        if [ "$out" = "promise" ]; then ok "node timers/promise"; else bad "node promise: $out"; fi
+        out="$(nrun 'const http=require("http"); const s=http.createServer((q,r)=>r.end("pong")); s.listen(0,"127.0.0.1",()=>{const p=s.address().port; http.get("http://127.0.0.1:"+p,r=>{let b="";r.on("data",d=>b+=d);r.on("end",()=>{console.log(b);s.close()})})})' | tail -1)"
+        if [ "$out" = "pong" ]; then ok "node http loopback (multi-kqueue)"; else bad "node http: $out"; fi
+        if [ "${WINS_MACHO_NET_TESTS:-0}" = "1" ]; then
+            out="$(nrun 'const https=require("https"); https.get("https://example.com",r=>{console.log(r.statusCode);r.resume();r.on("end",()=>process.exit(0))}).on("error",e=>console.log("err"))' | tail -1)"
+            if [ "$out" = "200" ]; then ok "node https example.com"; else bad "node https: $out"; fi
+        fi
+    else
+        bad "node: libc++.1.dylib unavailable (zig or git missing)"
+    fi
+else
+    bad "node missing from corpus"
+fi
+
 echo
 # 29. Self-contained fixtures: ObjC runtime, libdispatch, the Foundation
 #     subset and statically linked Swift. No bottle needed; the loader ships

@@ -1,9 +1,14 @@
-//! Minimal kqueue/kevent over Linux epoll, enough for Go's netpoll.
+//! kqueue/kevent over Linux epoll.
 //!
 //! Darwin's `kevent` carries (ident, filter, flags, fflags, data, udata); we map
 //! EVFILT_READ/WRITE to EPOLLIN/EPOLLOUT, keep one epoll registration per fd and
 //! translate ready events back into kevents. EVFILT_TIMER and other filters are
 //! rejected with EV_ERROR so callers can see the gap instead of hanging.
+//!
+//! A process may hold **several** kqueues (libuv creates one per loop and Node
+//! has more than one). Each instance owns its epoll set, its eventfd and its
+//! fd table; sharing them made one loop consume another loop's events, which
+//! libuv resolves against its own `watchers` array and crashes.
 const std = @import("std");
 const linux = std.os.linux;
 
@@ -40,13 +45,14 @@ const EPOLLOUT: u32 = 0x004;
 const EPOLLERR: u32 = 0x008;
 const EPOLLHUP: u32 = 0x010;
 const EPOLLONESHOT: u32 = 1 << 29;
-const EPOLLET: u32 = 1 << 31;
 
 const EPOLL_CTL_ADD: u32 = 1;
 const EPOLL_CTL_DEL: u32 = 2;
 const EPOLL_CTL_MOD: u32 = 3;
 
 const MAX_FDS = 256;
+const MAX_KQ = 8;
+const MARKER: u64 = 0xFFFF_FFFF_FFFF_FFFE;
 
 const Registration = struct {
     fd: i32 = -1,
@@ -56,24 +62,53 @@ const Registration = struct {
     live: bool = false, // currently present in the kernel epoll set
 };
 
-const KqState = struct {
+const KqInstance = struct {
+    fd: i32 = -1,
+    user_eventfd: i32 = -1,
+    user_ident: usize = 0,
     regs: [MAX_FDS]Registration = [_]Registration{.{}} ** MAX_FDS,
+    mutex: [64]u8 align(8) = .{0} ** 64,
 };
 
-// One kqueue per process is the common case (Go creates exactly one).
-var state: KqState = .{};
-var state_mutex: [64]u8 align(8) = .{0} ** 64;
+var kqs: [MAX_KQ]KqInstance = [_]KqInstance{.{}} ** MAX_KQ;
 
+extern "c" fn __errno_location() *c_int;
+extern "c" fn fcntl(fd: c_int, cmd: c_int, ...) c_int;
 extern "c" fn pthread_mutex_lock(m: *anyopaque) c_int;
 extern "c" fn pthread_mutex_unlock(m: *anyopaque) c_int;
 
-fn findReg(fd: i32) ?*Registration {
-    for (&state.regs) |*r| if (r.fd == fd) return r;
+fn findKq(fd: c_int) ?*KqInstance {
+    if (fd < 0) return null;
+    for (&kqs) |*k| if (k.fd == fd) return k;
     return null;
 }
 
-fn freeReg() ?*Registration {
-    for (&state.regs) |*r| if (r.fd == -1) return r;
+fn findReg(inst: *KqInstance, fd: i32) ?*Registration {
+    for (&inst.regs) |*r| if (r.fd == fd) return r;
+    return null;
+}
+
+fn freeReg(inst: *KqInstance) ?*Registration {
+    for (&inst.regs) |*r| if (r.fd == -1) return r;
+    return null;
+}
+
+fn resetInstance(inst: *KqInstance) void {
+    inst.fd = -1;
+    inst.user_eventfd = -1;
+    inst.user_ident = 0;
+    for (&inst.regs) |*r| r.* = .{};
+}
+
+/// Pick a slot: free, or one whose kqueue fd the guest has closed.
+fn claimInstance() ?*KqInstance {
+    for (&kqs) |*k| if (k.fd == -1) return k;
+    for (&kqs) |*k| {
+        if (k.fd >= 0 and fcntl(k.fd, 1) < 0) { // F_GETFD
+            resetInstance(k);
+            return k;
+        }
+    }
     return null;
 }
 
@@ -82,13 +117,75 @@ fn epollErr(rc: usize) i32 {
     return if (sres < 0) @intCast(-sres) else 0;
 }
 
-fn apply(fd: i32, want: u32, add: bool, udata: ?*anyopaque) void {
-    _ = pthread_mutex_lock(&state_mutex);
-    defer _ = pthread_mutex_unlock(&state_mutex);
-    var reg = findReg(fd);
+pub fn noteClosed(fd: c_int) void {
+    for (&kqs) |*k| {
+        if (k.fd == fd) {
+            if (k.user_eventfd >= 0) _ = fcntl(k.user_eventfd, 0); // keep the number
+            resetInstance(k);
+            continue;
+        }
+        if (k.user_eventfd == fd) k.user_eventfd = -1;
+        if (k.fd >= 0) {
+            if (findReg(k, fd)) |r| {
+                r.fd = -1;
+                r.events = 0;
+                r.live = false;
+            }
+        }
+    }
+}
+
+pub fn kqueueCreate() c_int {
+    const inst = claimInstance() orelse {
+        __errno_location().* = 24; // EMFILE
+        return -1;
+    };
+    const rc = linux.epoll_create1(0);
+    const s: isize = @bitCast(rc);
+    if (s < 0) {
+        __errno_location().* = @intCast(-s);
+        return -1;
+    }
+    inst.fd = @intCast(s);
+    const efd = linux.eventfd(0, 0);
+    const es: isize = @bitCast(efd);
+    if (es < 0) {
+        _ = linux.close(inst.fd);
+        inst.fd = -1;
+        __errno_location().* = @intCast(-es);
+        return -1;
+    }
+    inst.user_eventfd = @intCast(es);
+    var ev = linux.epoll_event{ .events = EPOLLIN, .data = .{ .u64 = MARKER } };
+    _ = linux.epoll_ctl(@intCast(inst.fd), EPOLL_CTL_ADD, inst.user_eventfd, &ev);
+    if (std.c.getenv("WINS_MACHO_KEVENT_LOG") != null) {
+        std.debug.print("[kq] create fd={d} eventfd={d}\n", .{ inst.fd, inst.user_eventfd });
+    }
+    return inst.fd;
+}
+
+fn udataFor(inst: *KqInstance, fd: i32) ?*anyopaque {
+    _ = pthread_mutex_lock(&inst.mutex);
+    defer _ = pthread_mutex_unlock(&inst.mutex);
+    if (findReg(inst, fd)) |r| return r.udata;
+    return null;
+}
+
+fn filterToEpoll(filter: i16) ?u32 {
+    return switch (filter) {
+        EVFILT_READ => EPOLLIN,
+        EVFILT_WRITE => EPOLLOUT,
+        else => null,
+    };
+}
+
+fn apply(inst: *KqInstance, fd: i32, want: u32, add: bool, udata: ?*anyopaque) void {
+    _ = pthread_mutex_lock(&inst.mutex);
+    defer _ = pthread_mutex_unlock(&inst.mutex);
+    var reg = findReg(inst, fd);
     if (add) {
         if (reg == null) {
-            reg = freeReg() orelse return;
+            reg = freeReg(inst) orelse return;
             reg.?.fd = fd;
             reg.?.events = 0;
             reg.?.oneshot = false;
@@ -103,92 +200,34 @@ fn apply(fd: i32, want: u32, add: bool, udata: ?*anyopaque) void {
         // The fd may be new, previously registered, or reused after close; try
         // the operation the bookkeeping suggests and fall back on the errno.
         if (!reg.?.live) {
-            const rc = linux.epoll_ctl(@intCast(kq_fd), EPOLL_CTL_ADD, fd, &ev);
+            const rc = linux.epoll_ctl(@intCast(inst.fd), EPOLL_CTL_ADD, fd, &ev);
             if (epollErr(rc) == 0) {
                 reg.?.live = true;
             } else if (epollErr(rc) == 17) { // EEXIST
-                const rc2 = linux.epoll_ctl(@intCast(kq_fd), EPOLL_CTL_MOD, fd, &ev);
+                const rc2 = linux.epoll_ctl(@intCast(inst.fd), EPOLL_CTL_MOD, fd, &ev);
                 if (epollErr(rc2) == 0) reg.?.live = true;
             }
         } else {
-            const rc = linux.epoll_ctl(@intCast(kq_fd), EPOLL_CTL_MOD, fd, &ev);
+            const rc = linux.epoll_ctl(@intCast(inst.fd), EPOLL_CTL_MOD, fd, &ev);
             if (epollErr(rc) == 0) {
                 reg.?.live = true;
             } else if (epollErr(rc) == 2) { // ENOENT: stale bookkeeping
-                const rc2 = linux.epoll_ctl(@intCast(kq_fd), EPOLL_CTL_ADD, fd, &ev);
+                const rc2 = linux.epoll_ctl(@intCast(inst.fd), EPOLL_CTL_ADD, fd, &ev);
                 if (epollErr(rc2) == 0) reg.?.live = true;
             }
         }
     } else if (reg) |r| {
         r.events &= ~want;
         if (r.events == 0) {
-            if (r.live) _ = linux.epoll_ctl(@intCast(kq_fd), EPOLL_CTL_DEL, fd, null);
+            if (r.live) _ = linux.epoll_ctl(@intCast(inst.fd), EPOLL_CTL_DEL, fd, null);
             r.live = false;
             r.fd = -1;
         } else if (r.live) {
             var ev = linux.epoll_event{ .events = r.events, .data = .{ .fd = fd } };
-            const rc = linux.epoll_ctl(@intCast(kq_fd), EPOLL_CTL_MOD, fd, &ev);
-            if (epollErr(rc) != 0) {
-                const rc2 = linux.epoll_ctl(@intCast(kq_fd), EPOLL_CTL_ADD, fd, &ev);
-                if (epollErr(rc2) == 0) r.live = true;
-            }
+            const rc = linux.epoll_ctl(@intCast(inst.fd), EPOLL_CTL_MOD, fd, &ev);
+            if (epollErr(rc) == 0) r.live = true;
         }
     }
-}
-
-var kq_fd: i32 = -1;
-var user_eventfd: i32 = -1;
-var user_ident: usize = 0;
-const MARKER: u64 = 0xFFFF_FFFF_FFFF_FFFE;
-
-extern "c" fn __errno_location() *c_int;
-extern "c" fn fcntl(fd: c_int, cmd: c_int, ...) c_int;
-
-pub fn noteClosed(fd: c_int) void {
-    if (fd == kq_fd) kq_fd = -1;
-    if (fd == user_eventfd) user_eventfd = -1;
-}
-
-pub fn kqueueCreate() c_int {
-    if (kq_fd >= 0) {
-        // The guest may close the descriptor it was handed (CPython's kqueue
-        // object finalizer does). Never hand back a closed fd.
-        if (fcntl(kq_fd, 1) >= 0) return kq_fd; // F_GETFD
-        kq_fd = -1;
-        user_eventfd = -1;
-    }
-    const rc = linux.epoll_create1(0);
-    const s: isize = @bitCast(rc);
-    if (s < 0) {
-        __errno_location().* = @intCast(-s);
-        return -1;
-    }
-    kq_fd = @intCast(s);
-    const efd = linux.eventfd(0, 0);
-    const es: isize = @bitCast(efd);
-    if (es < 0) {
-        __errno_location().* = @intCast(-es);
-        return -1;
-    }
-    user_eventfd = @intCast(es);
-    var ev = linux.epoll_event{ .events = EPOLLIN, .data = .{ .u64 = MARKER } };
-    _ = linux.epoll_ctl(@intCast(kq_fd), EPOLL_CTL_ADD, user_eventfd, &ev);
-    return kq_fd;
-}
-
-fn udataFor(fd: i32) ?*anyopaque {
-    _ = pthread_mutex_lock(&state_mutex);
-    defer _ = pthread_mutex_unlock(&state_mutex);
-    if (findReg(fd)) |r| return r.udata;
-    return null;
-}
-
-fn filterToEpoll(filter: i16) ?u32 {
-    return switch (filter) {
-        EVFILT_READ => EPOLLIN,
-        EVFILT_WRITE => EPOLLOUT,
-        else => null,
-    };
 }
 
 pub fn kevent(
@@ -199,11 +238,10 @@ pub fn kevent(
     nevents: c_int,
     timeout: ?*const std.c.timespec,
 ) c_int {
-    if (kq != kq_fd or kq < 0) {
-        // A second kqueue is rare; refuse rather than share state silently.
-        if (kq_fd < 0) _ = kqueueCreate();
-        if (kq != kq_fd) return -1;
-    }
+    const inst = findKq(kq) orelse {
+        __errno_location().* = 9; // EBADF
+        return -1;
+    };
     var errs: c_int = 0;
     if (nchanges > 0) {
         const list = changelist orelse return -1;
@@ -211,12 +249,12 @@ pub fn kevent(
         while (i < @as(usize, @intCast(nchanges))) : (i += 1) {
             const ch = list[i];
             if (ch.filter == EVFILT_USER) {
-                if ((ch.flags & EV_ADD) != 0) user_ident = ch.ident;
-                if ((ch.fflags & NOTE_TRIGGER) != 0 and user_eventfd >= 0) {
-                    const one: [8]u8 = .{1,0,0,0,0,0,0,0};
-                    _ = linux.write(user_eventfd, &one, 8);
+                if ((ch.flags & EV_ADD) != 0) inst.user_ident = ch.ident;
+                if ((ch.fflags & NOTE_TRIGGER) != 0 and inst.user_eventfd >= 0) {
+                    const one: [8]u8 = .{ 1, 0, 0, 0, 0, 0, 0, 0 };
+                    _ = linux.write(inst.user_eventfd, &one, 8);
                 }
-                if ((ch.flags & EV_DELETE) != 0) user_ident = 0;
+                if ((ch.flags & EV_DELETE) != 0) inst.user_ident = 0;
                 continue;
             }
             const want = filterToEpoll(ch.filter);
@@ -236,7 +274,7 @@ pub fn kevent(
             // Level-triggered on purpose: kqueue is level-triggered, and EPOLLET
             // loses readiness that happens between connect() and EPOLL_CTL_ADD
             // (Go re-dials then waits forever on a writable socket).
-            apply(@intCast(ch.ident), ev, (ch.flags & EV_ADD) != 0, ch.udata);
+            apply(inst, @intCast(ch.ident), ev, (ch.flags & EV_ADD) != 0, ch.udata);
         }
     }
     if (errs > 0 and (changelist == null or (changelist.?[0].flags & EV_RECEIPT) != 0)) {
@@ -260,9 +298,9 @@ pub fn kevent(
     for (ep_events[0..@intCast(ns)]) |pe| {
         if (pe.data.u64 == MARKER) {
             var drain: [8]u8 = undefined;
-            _ = linux.read(user_eventfd, &drain, 8);
+            _ = linux.read(inst.user_eventfd, &drain, 8);
             if (out < max) {
-                eventlist.?[out] = .{ .ident = user_ident, .filter = EVFILT_USER, .flags = 0, .fflags = NOTE_TRIGGER, .data = 0, .udata = null };
+                eventlist.?[out] = .{ .ident = inst.user_ident, .filter = EVFILT_USER, .flags = 0, .fflags = NOTE_TRIGGER, .data = 0, .udata = null };
                 out += 1;
             }
             continue;
@@ -270,11 +308,14 @@ pub fn kevent(
         const fd: i32 = pe.data.fd;
         const flags: u16 = if ((pe.events & (EPOLLERR | EPOLLHUP)) != 0) EV_EOF else 0;
         if ((pe.events & EPOLLIN) != 0) {
-            eventlist.?[out] = .{ .ident = @intCast(fd), .filter = EVFILT_READ, .flags = flags, .fflags = 0, .data = 0, .udata = udataFor(fd) };
+            eventlist.?[out] = .{ .ident = @intCast(fd), .filter = EVFILT_READ, .flags = flags, .fflags = 0, .data = 0, .udata = udataFor(inst, fd) };
+            if (std.c.getenv("WINS_MACHO_KEVENT_LOG") != null) {
+                std.debug.print("[kevent] fd={d} READ epoll=0x{x}\n", .{ fd, pe.events });
+            }
             out += 1;
         }
         if (out < max and (pe.events & EPOLLOUT) != 0) {
-            eventlist.?[out] = .{ .ident = @intCast(fd), .filter = EVFILT_WRITE, .flags = flags, .fflags = 0, .data = 0, .udata = udataFor(fd) };
+            eventlist.?[out] = .{ .ident = @intCast(fd), .filter = EVFILT_WRITE, .flags = flags, .fflags = 0, .data = 0, .udata = udataFor(inst, fd) };
             out += 1;
         }
     }
