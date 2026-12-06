@@ -6191,13 +6191,89 @@ fn shim_vm_deallocate() callconv(.c) c_int {
     record("_vm_deallocate");
     return 0; // KERN_SUCCESS
 }
-fn shim_host_statistics() callconv(.c) c_int {
+// Linux sysinfo (x86_64), enough for host_statistics(HOST_VM_INFO).
+const LinuxSysinfo = extern struct {
+    uptime: c_long,
+    loads: [3]c_ulong,
+    totalram: c_ulong,
+    freeram: c_ulong,
+    sharedram: c_ulong,
+    bufferram: c_ulong,
+    totalswap: c_ulong,
+    freeswap: c_ulong,
+    procs: c_ushort,
+    pad: c_ushort,
+    totalhigh: c_ulong,
+    freehigh: c_ulong,
+    mem_unit: c_uint,
+    _f: [20 - 2 * @sizeOf(c_long) - @sizeOf(c_int)]u8,
+};
+extern "c" fn sysinfo(info: *LinuxSysinfo) c_int;
+
+fn shim_host_statistics(host: u32, flavor: c_int, info: ?*anyopaque, count: ?*u32) callconv(.c) c_int {
     record("_host_statistics");
-    return 5;
+    _ = host;
+    if (flavor != 2) return 4; // KERN_INVALID_ARGUMENT (HOST_VM_INFO only)
+    const out = info orelse return 4;
+    var si: LinuxSysinfo = undefined;
+    if (sysinfo(&si) != 0) return 5;
+    const unit: u64 = if (si.mem_unit == 0) 1 else @intCast(si.mem_unit);
+    const psize: u64 = blk: {
+        const ps = sysconf(30); // _SC_PAGESIZE
+        break :blk if (ps > 0) @intCast(ps) else 4096;
+    };
+    const total_bytes = @as(u64, @intCast(si.totalram)) * unit;
+    const free_bytes = @as(u64, @intCast(si.freeram)) * unit;
+    const total_pages = total_bytes / psize;
+    const free_pages = free_bytes / psize;
+    // vm_statistics_data_t: 15 natural_t fields.
+    const f: [*]u32 = @ptrCast(@alignCast(out));
+    f[0] = @truncate(free_pages); // free_count
+    f[1] = @truncate(total_pages - free_pages); // active_count (rough)
+    var i: usize = 2;
+    while (i < 15) : (i += 1) f[i] = 0;
+    if (count) |c| c.* = 15;
+    return 0; // KERN_SUCCESS
 }
-fn shim_task_info() callconv(.c) c_int {
+// task_info(TASK_BASIC_INFO) from /proc/self/statm, for process.memoryUsage().
+// The Darwin SDK packs task_basic_info_64 to 4 bytes: suspend_count at 0,
+// then the two 64-bit sizes at 4 and 12 (unaligned), times at 20/28, policy
+// at 36; sizeof == 40 and TASK_BASIC_INFO_64_COUNT == 10.
+fn readStatm() struct { size: u64, resident: u64 } {
+    var buf: [128]u8 = undefined;
+    const fd = open("/proc/self/statm", 0);
+    if (fd < 0) return .{ .size = 0, .resident = 0 };
+    const n = read(fd, &buf, buf.len - 1);
+    _ = close(fd);
+    if (n <= 0) return .{ .size = 0, .resident = 0 };
+    var it = std.mem.tokenizeScalar(u8, buf[0..@intCast(n)], ' ');
+    const size = std.fmt.parseInt(u64, it.next() orelse "0", 10) catch 0;
+    const res = std.fmt.parseInt(u64, it.next() orelse "0", 10) catch 0;
+    return .{ .size = size, .resident = res };
+}
+
+fn shim_task_info(task: u32, flavor: c_int, info: ?*anyopaque, count: ?*u32) callconv(.c) c_int {
     record("_task_info");
-    return 5;
+    _ = task;
+    if (flavor != 5) return 4; // KERN_INVALID_ARGUMENT (TASK_BASIC_INFO_64)
+    const out = info orelse return 4;
+    const st = readStatm();
+    if (shim_log_enabled) std.debug.print("[task_info] statm size={d} resident={d}\n", .{ st.size, st.resident });
+    const ps: u64 = blk: {
+        const v = sysconf(30);
+        break :blk if (v > 0) @intCast(v) else 4096;
+    };
+    const b: [*]u8 = @ptrCast(out);
+    std.mem.writeInt(i32, b[0..4], 0, .little); // suspend_count
+    std.mem.writeInt(u64, b[4..12], st.size * ps, .little); // virtual_size
+    std.mem.writeInt(u64, b[12..20], st.resident * ps, .little); // resident_size
+    std.mem.writeInt(i32, b[20..24], 0, .little); // user_time.seconds
+    std.mem.writeInt(i32, b[24..28], 0, .little); // user_time.microseconds
+    std.mem.writeInt(i32, b[28..32], 0, .little); // system_time.seconds
+    std.mem.writeInt(i32, b[32..36], 0, .little); // system_time.microseconds
+    std.mem.writeInt(i32, b[36..40], 0, .little); // policy
+    if (count) |c| c.* = 10; // TASK_BASIC_INFO_64_COUNT
+    return 0; // KERN_SUCCESS
 }
 
 fn shim_sscanf_l(str: [*:0]const u8, _: ?*anyopaque, fmt: [*:0]const u8, ...) callconv(.c) c_int {
@@ -8229,8 +8305,8 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_posix_spawn_file_actions_addinherit_np", .linux_equiv = "stub:0", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_posix_spawn_file_actions_addinherit_np) },
         .{ .darwin_symbol = "_vm_deallocate", .linux_equiv = "stub:KERN_SUCCESS", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_vm_deallocate) },
         .{ .darwin_symbol = "_host_processor_info", .linux_equiv = "reimplemented:sysconf ncpu", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_host_processor_info) },
-        .{ .darwin_symbol = "_host_statistics", .linux_equiv = "stub:KERN_FAILURE", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_host_statistics) },
-        .{ .darwin_symbol = "_task_info", .linux_equiv = "stub:KERN_FAILURE", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_task_info) },
+        .{ .darwin_symbol = "_host_statistics", .linux_equiv = "reimplemented:sysinfo", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_host_statistics) },
+        .{ .darwin_symbol = "_task_info", .linux_equiv = "reimplemented:/proc/self/statm", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_task_info) },
         .{ .darwin_symbol = "_sscanf_l", .linux_equiv = "libc:vsscanf", .status = .THIN_SHIM, .address = @intFromPtr(&shim_sscanf_l) },
         .{ .darwin_symbol = "_semaphore_create", .linux_equiv = "reimplemented:posix sem", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_semaphore_create) },
         .{ .darwin_symbol = "_semaphore_destroy", .linux_equiv = "reimplemented:posix sem", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_semaphore_destroy) },

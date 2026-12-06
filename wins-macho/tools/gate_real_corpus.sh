@@ -788,6 +788,10 @@ if [ -x "$NODE" ]; then
             ''|*[!0-9]*) bad "node os.cpus: $out" ;;
             *) [ "$out" -gt 0 ] && ok "node os.cpus: $out CPUs" || bad "node os.cpus: $out" ;;
         esac
+        out="$(nrun 'const os=require("os"); console.log(os.totalmem()>0 && os.freemem()>0 && os.freemem()<os.totalmem())' | tail -1)"
+        if [ "$out" = "true" ]; then ok "node os.totalmem/os.freemem"; else bad "node memory info: $out"; fi
+        out="$(nrun 'console.log(process.memoryUsage().rss>0)' | tail -1)"
+        if [ "$out" = "true" ]; then ok "node process.memoryUsage().rss"; else bad "node rss: $out"; fi
         out="$(nrun 'new Promise(r=>setTimeout(r,10)).then(()=>console.log("promise"))' | tail -1)"
         if [ "$out" = "promise" ]; then ok "node timers/promise"; else bad "node promise: $out"; fi
         out="$(nrun 'const http=require("http"); const s=http.createServer((q,r)=>r.end("pong")); s.listen(0,"127.0.0.1",()=>{const p=s.address().port; http.get("http://127.0.0.1:"+p,r=>{let b="";r.on("data",d=>b+=d);r.on("end",()=>{console.log(b);s.close()})})})' | tail -1)"
