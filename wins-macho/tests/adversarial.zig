@@ -3,6 +3,39 @@ const wins_macho = @import("wins_macho");
 const parser = wins_macho.parser;
 const types = wins_macho.types;
 
+test "shims: decodeDarwinForward reads the Darwin context guestSigTrampoline builds" {
+    const shims = wins_macho.shims;
+    var mc: [768]u8 align(16) = undefined;
+    @memset(mc[0..], 0);
+    const es: *shims.DarwinExceptionState64 = @ptrCast(&mc);
+    es.faultvaddr = 0x1234;
+    const regs: *shims.DarwinRegs64 = @ptrCast(@alignCast(&mc[16]));
+    regs.rip = 0x1000000 + 0x85800;
+    regs.rsp = 0x2000;
+    regs.rbp = 0x1f80;
+    regs.rax = 0x99;
+    regs.rdi = 7;
+    regs.rsi = 0x2008;
+    regs.rdx = 0x1fa8;
+    var si: shims.DarwinSiginfo = std.mem.zeroes(shims.DarwinSiginfo);
+    si.si_code = 2; // page fault
+    si.si_addr = 0x1234;
+    var uc: shims.DarwinUContext = std.mem.zeroes(shims.DarwinUContext);
+    uc.uc_mcontext = &mc;
+
+    const st = shims.decodeDarwinForward(&si, &uc);
+
+    try std.testing.expectEqual(@as(u64, 0x1085800), st.rip);
+    try std.testing.expectEqual(@as(u64, 0x2000), st.rsp);
+    try std.testing.expectEqual(@as(u64, 0x1f80), st.rbp);
+    try std.testing.expectEqual(@as(u64, 0x99), st.rax);
+    try std.testing.expectEqual(@as(u64, 7), st.rdi);
+    try std.testing.expectEqual(@as(u64, 0x2008), st.rsi);
+    try std.testing.expectEqual(@as(u64, 0x1fa8), st.rdx);
+    try std.testing.expectEqual(@as(i32, 2), st.si_code);
+    try std.testing.expectEqual(@as(u64, 0x1234), st.si_addr);
+}
+
 fn makeHeader(magic: u32, cputype: i32, ncmds: u32, sizeofcmds: u32) [32]u8 {
     var buf: [32]u8 = .{0} ** 32;
     const hdr = types.MachHeader64{

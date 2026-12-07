@@ -25,14 +25,14 @@ pub fn registerImageRanges(ranges: []const ImageRange) void {
     for (ranges[0..image_range_count], 0..) |r, i| image_ranges[i] = r;
 }
 
-fn imageOffsetFor(addr: usize) ?usize {
+pub fn imageOffsetFor(addr: usize) ?usize {
     for (image_ranges[0..image_range_count]) |r| {
         if (addr >= r.start and addr < r.end) return addr - r.start;
     }
     return null;
 }
 
-fn moduleFor(addr: usize) []const u8 {
+pub fn moduleFor(addr: usize) []const u8 {
     for (image_ranges[0..image_range_count]) |r| {
         if (addr >= r.start and addr < r.end) return r.name;
     }
@@ -55,7 +55,7 @@ fn moduleFor(addr: usize) []const u8 {
 
 var host_module_buf_start: usize = 0;
 var host_module_buf_end: usize = 0;
-var host_module_offset: usize = 0;
+pub var host_module_offset: usize = 0;
 pub var active_target_path: ?[]const u8 = null;
 
 pub const CrashInfo = struct {
@@ -156,7 +156,8 @@ pub fn handleDarwinSyscallOrCrash(sig: std.os.linux.SIG, info: *const std.posix.
                 var json_buf: [1024]u8 = undefined;
                 const last_ev = if (trace.active_tracer) |t| (if (t.last_event) |e| @tagName(e) else "none") else "none";
                 const last_sh = if (trace.active_tracer) |t| (t.last_shim orelse "none") else "none";
-                const msg = std.fmt.bufPrint(&json_buf,
+                const msg = std.fmt.bufPrint(
+                    &json_buf,
                     "{{\n  \"signal\": {d},\n  \"si_addr\": \"0x{x}\",\n  \"rip\": \"0x{x}\",\n  \"rsp\": \"0x{x}\",\n  \"rax\": \"0x{x}\",\n  \"rdi\": \"0x{x}\",\n  \"rsi\": \"0x{x}\",\n  \"rdx\": \"0x{x}\",\n  \"last_event\": \"{s}\",\n  \"last_shim\": \"{s}\"\n}}\n",
                     .{ sig_num, si_addr, rip, rsp, rax, rdi, rsi, rdx, last_ev, last_sh },
                 ) catch "";
