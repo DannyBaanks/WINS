@@ -5060,6 +5060,14 @@ const GuestForwardState = struct {
     rdi: u64,
     rsi: u64,
     rdx: u64,
+    r8: u64,
+    r9: u64,
+    rcx: u64,
+    rbx: u64,
+    r14: u64,
+    cs: u64,
+    fs: u64,
+    gs: u64,
 };
 
 pub fn decodeDarwinForward(info: ?*const anyopaque, uctx: ?*const anyopaque) GuestForwardState {
@@ -5081,6 +5089,14 @@ pub fn decodeDarwinForward(info: ?*const anyopaque, uctx: ?*const anyopaque) Gue
             st.rdi = regs.rdi;
             st.rsi = regs.rsi;
             st.rdx = regs.rdx;
+            st.r8 = regs.r8;
+            st.r9 = regs.r9;
+            st.rcx = regs.rcx;
+            st.rbx = regs.rbx;
+            st.r14 = regs.r14;
+            st.cs = regs.cs;
+            st.fs = regs.fs;
+            st.gs = regs.gs;
         }
     }
     return st;
@@ -5125,8 +5141,8 @@ fn guestForwardHandler(darwin_sig: c_int, info: ?*const anyopaque, uctx: ?*const
     const rip_host_off = signals.host_module_offset;
     const rip_off: usize = if (st.rip >= signals.active_image_base) st.rip - signals.active_image_base else 0;
     std.debug.print(
-        "\n=== WINS-MACHO CRASH (guest-forwarded; no g on faulting thread) ===\nsignal={d} (darwin) linux_sig={d} si_code={d} rip=0x{x} module={s} module_off=0x{x} base=0x{x} off=0x{x} rsp=0x{x} addr=0x{x}\nrax=0x{x} rdi=0x{x} rsi=0x{x} rdx=0x{x} rbp=0x{x}\n",
-        .{ darwin_sig, lx_sig, st.si_code, st.rip, rip_mod, rip_host_off, signals.active_image_base, rip_off, st.rsp, st.si_addr, st.rax, st.rdi, st.rsi, st.rdx, st.rbp },
+        "\n=== WINS-MACHO CRASH (guest-forwarded; Go runtime declined fault: no g or curg) ===\nsignal={d} (darwin) linux_sig={d} si_code={d} rip=0x{x} module={s} module_off=0x{x} base=0x{x} off=0x{x} rsp=0x{x} addr=0x{x}\nrax=0x{x} rdi=0x{x} rsi=0x{x} rdx=0x{x} rbp=0x{x}\nr8=0x{x} r9=0x{x} rcx=0x{x} rbx=0x{x} r14=0x{x} cs=0x{x} fs=0x{x} gs=0x{x}\n",
+        .{ darwin_sig, lx_sig, st.si_code, st.rip, rip_mod, rip_host_off, signals.active_image_base, rip_off, st.rsp, st.si_addr, st.rax, st.rdi, st.rsi, st.rdx, st.rbp, st.r8, st.r9, st.rcx, st.rbx, st.r14, st.cs, st.fs, st.gs },
     );
     if (trace.active_tracer) |t| {
         std.debug.print("last_event={s} last_shim={s}\n", .{
