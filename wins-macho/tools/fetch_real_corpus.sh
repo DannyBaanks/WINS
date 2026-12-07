@@ -59,6 +59,12 @@ BOTTLES=(
     "c-ares|1.34.1.sonoma|e6ec6ba976280323c5201481ca2fcc9e8535203d0172726e3220e212a3e8e00e|c-ares-1.34.1.sonoma.tar.gz"
     "libuv|1.48.0.sonoma|06b2dfb049b8962aab284b4e79f6c930a511a6d91e70055e3ee2ac8c53a36109|libuv-1.48.0.sonoma.tar.gz"
     "icu4c|74.2.sonoma|ac4fb9cc76372d8ad8dff5c740ff2b5b6287a5303de625dd865e7afccbfd6b70|icu4c-74.2.sonoma.tar.gz"
+    # C++ tooling bottles (2026-12-07): cmake, ninja, sevenzip. They link the
+    # corpus libc++.1.dylib + libSystem and bring no dylibs of their own.
+    # See docs/GAP_2026-12-02.md.
+    "cmake|4.4.3.sonoma|f4176e173808ea4a59acb6182ec5bbb0be6fe3e452dbdfd0f8303a6377b13fee|cmake-4.4.3.sonoma.tar.gz"
+    "ninja|1.13.2.sonoma|42222a304bd2a7d74e0af1479932821f4edb8855af4d0a89e2c0841e9a807b7c|ninja-1.13.2.sonoma.tar.gz"
+    "sevenzip|26.02.sonoma|3dcc8bc8baae8201e908ccaf34a08bd406b7bcc29f6adf798f8c0c2a45c2cdb4|sevenzip-26.02.sonoma.tar.gz"
 )
 
 fetch_layer() { # formula digest-hex outfile
@@ -153,6 +159,9 @@ check "$PREFIX/perl/5.40.1/lib/perl5/5.40/darwin-thread-multi-2level/CORE/libper
 check "$PREFIX/ruby/3.3.4/bin/ruby"              3c46b7efa669ba0ee0cf01800db80d3a67b35a697d5d9c56c036a65a15668b6a
 check "$PREFIX/ruby/3.3.4/lib/libruby.3.3.dylib" 5ca2a1cdc8abbdb6e1fe99aa2b2807bbcceceabc13aea0cb7610bf3323a98066
 check "$PREFIX/c-ares/1.34.1/lib/libcares.2.19.1.dylib" e089762780e6485535d44b696542028183a69fb712a66e9e55191acdcc59f81f
+check "$PREFIX/cmake/4.4.3/bin/cmake"      3102552023f4b9387e23c9951fd61c10029803d46db52ba65f78cee31c908d8b
+check "$PREFIX/ninja/1.13.2/bin/ninja"     6fbec0883683f3f0b65688ed59b2215421e2c831d6e84e3c11d8f660fe472b11
+check "$PREFIX/sevenzip/26.02/bin/7zz"     845a36d230b9fc94997b343ca1faff8b732d8a5abf64be61072bd58c8b7e5cd6
 
 echo
 echo "corpus ready under $PREFIX"

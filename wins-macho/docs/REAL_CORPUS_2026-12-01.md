@@ -30,6 +30,9 @@ symbols and addresses are.
 | Lua 5.4.7 | `homebrew/core/lua`, tag `5.4.7.sonoma` | `4bd147d4c557de3159716c1f78e54b5b11217d45844cd18576366db86e2f31d9` | 24,072 B | macOS 14.4, clang 15.3 |
 | Perl 5.40.1 | `homebrew/core/perl`, tag `5.40.1.sonoma` | `a3cf78b449997ef014a98828635a35daf3f2cae4f597e7b1fc417589272efdd0` | 9,584 B | macOS 14.4, clang 15.3 |
 | Ruby 3.3.4 | `homebrew/core/ruby`, tag `3.3.4.sonoma` | `3c46b7efa669ba0ee0cf01800db80d3a67b35a697d5d9c56c036a65a15668b6a` | 12,936 B | macOS 14.4, clang 15.3 |
+| CMake 4.4.3 | `homebrew/core/cmake`, tag `4.4.3.sonoma` | `3102552023f4b9387e23c9951fd61c10029803d46db52ba65f78cee31c908d8b` | 15,209,984 B | macOS 14.x (SDK 14.5), clang (build 1115.7.3) |
+| Ninja 1.13.2 | `homebrew/core/ninja`, tag `1.13.2.sonoma` | `6fbec0883683f3f0b65688ed59b2215421e2c831d6e84e3c11d8f660fe472b11` | 365,536 B | macOS 14.x (SDK 14.5), clang (build 1115.7.3) |
+| 7-Zip 26.02 | `homebrew/core/sevenzip`, tag `26.02.sonoma` | `845a36d230b9fc94997b343ca1faff8b732d8a5abf64be61072bd58c8b7e5cd6` | 2,390,152 B | macOS 14.x (SDK 14.5), clang (build 1115.7.3) |
 
 Bottles are **not vendored** (root `.gitignore` forbids tracking binaries).
 `tools/fetch_real_corpus.sh` re-downloads the exact OCI layers from public GHCR,
@@ -180,6 +183,11 @@ leaving the evidence directory half-written.
 - `arm64` Mach-O is still inspect-only (`IncompatibleArchitecture`).
 - The `readline` shim has no line editing or tab completion; interactive use is
   "read a line, echo the prompt".
+- The `copyfile` shim covers the phases CMake's KWsys caller passes (CLONE
+  expands to the implied bits, FICLONE attempt then byte-copy fallback, UNLINK,
+  EXCL, mode restore) but does not copy xattrs/ACLs and returns ENOTSUP for
+  RECURSIVE directories and CHECK/PACK/UNPACK; encrypted 7z archives are not
+  covered (CCCryptor binds but returns `kCCUnimplemented`).
 - Multi-process WAL is now exercised (`evidence/real_sqlite_concurrency/`):
   two independent loader processes, 50 `BEGIN IMMEDIATE` each with
   `busy_timeout=5000`, both commit and `integrity_check` is `ok`.

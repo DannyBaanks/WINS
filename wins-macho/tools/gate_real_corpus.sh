@@ -842,7 +842,85 @@ run_fixture target_g_swift 42 ""
 run_fixture target_i_swift_runtime 0 "swift_runtime_ok total=42 deinit=3"
 run_fixture target_j_swift_stdlib 0 "swift_stdlib_ok wins-swift: 60 okVal=21"
 
-# 30. Darwin ABI conformance suite: each tests/abi program asserts struct
+# 30. cmake 4.4.3 (C++/libc++): --version, -E copy byte-faithful, -P script mode.
+CMAKE="$CORPUS/cmake/4.4.3/bin/cmake"
+if [ -x "$CMAKE" ]; then
+    set +e
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$CMAKE" --version)"
+    rc=$?
+    set -e
+    case "$out" in
+        *"cmake version 4.4.3"*) ok "cmake --version: 4.4.3" ;;
+        *) bad "cmake --version: rc=$rc $out" ;;
+    esac
+    printf 'contenido-original\n' > "$TMP/cmake_src.txt"
+    printf 'file(WRITE "smoke_w.txt" "hello wins\\n")\nfile(READ "smoke_w.txt" c)\nmessage(STATUS "content=[${c}]")\nfile(MD5 "smoke_w.txt" m)\nmessage(STATUS "md5=${m}")\n' > "$TMP/smoke.cmake"
+    set +e
+    (cd "$TMP" && "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$CMAKE" -E copy cmake_src.txt cmake_dst.txt)
+    copy_rc=$?
+    out="$(cd "$TMP" && "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$CMAKE" -P smoke.cmake 2>&1)"
+    script_rc=$?
+    set -e
+    if [ "$copy_rc" -eq 0 ] && cmp -s "$TMP/cmake_src.txt" "$TMP/cmake_dst.txt"; then
+        ok "cmake -E copy: destination byte-identical (copyfile CLONE path)"
+    else
+        bad "cmake -E copy: rc=$copy_rc or bytes differ"
+    fi
+    case "$out" in
+        *"content=[hello wins"*"md5=413b94cd10f5b16ff1744fe8d40f6d99"*)
+            ok "cmake -P: WRITE/READ/MD5 run, md5 matches host" ;;
+        *) bad "cmake -P: rc=$script_rc $out" ;;
+    esac
+else
+    bad "cmake missing from corpus"
+fi
+
+# 31. ninja 1.13.2 (C++/libc++): --version + one real rule job (spawn/dup2 child).
+NINJA="$CORPUS/ninja/1.13.2/bin/ninja"
+if [ -x "$NINJA" ]; then
+    set +e
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$NINJA" --version)"
+    rc=$?
+    set -e
+    [ "$out" = "1.13.2" ] && ok "ninja --version: $out" || bad "ninja --version: rc=$rc $out"
+    printf 'rule say\n  command = echo built-$out > $out\nbuild out1: say\ndefault out1\n' > "$TMP/build.ninja"
+    set +e
+    out="$(cd "$TMP" && "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$NINJA" -f build.ninja 2>&1)"
+    rc=$?
+    built="$(cat "$TMP/out1" 2>/dev/null)"
+    set -e
+    if [ "$rc" -eq 0 ] && [ "$built" = "built-out1" ]; then
+        ok "ninja rule executed: out1=built-out1 (posix_spawn child, pselect loop)"
+    else
+        bad "ninja build: rc=$rc out=$built log=$out"
+    fi
+else
+    bad "ninja missing from corpus"
+fi
+
+# 32. 7-Zip 26.02 (C++/libc++): archive roundtrip create + verify (LZMA2).
+SEVENZIP="$CORPUS/sevenzip/26.02/bin/7zz"
+if [ -x "$SEVENZIP" ]; then
+    printf 'contenido-original\n' > "$TMP/7z_src.txt"
+    set +e
+    a_out="$(cd "$TMP" && "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$SEVENZIP" a -bd roundtrip.7z 7z_src.txt 2>&1)"
+    a_rc=$?
+    t_out="$(cd "$TMP" && "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$SEVENZIP" t -bd roundtrip.7z 2>&1)"
+    t_rc=$?
+    set -e
+    case "$a_out" in
+        *"Everything is Ok"*) ok "7zz a: archive created (LZMA2)" ;;
+        *) bad "7zz a: rc=$a_rc $a_out" ;;
+    esac
+    case "$t_out" in
+        *"Everything is Ok"*) ok "7zz t: archive verified" ;;
+        *) bad "7zz t: rc=$t_rc $t_out" ;;
+    esac
+else
+    bad "7zz missing from corpus"
+fi
+
+# 33. Darwin ABI conformance suite: each tests/abi program asserts struct
 #     layouts, constants and loader semantics (errno, signals+siginfo, jmp_buf,
 #     sockets/kqueue, sysctl/mounts/rusage, dlopen+dladdr). Built on demand with
 #     zig cc; no bottle corpus needed. Then the dyld resolution fixtures.
