@@ -11,6 +11,16 @@ system dylibs, uses Homebrew's prefix, and was never written to be emulated.
 The corpus has since grown to 26 bottles; the measured
 blockers and the next frontier are in [`GAP_2026-12-02.md`](GAP_2026-12-02.md).
 
+## Corpus extras: libc++
+
+No bottle ships `/usr/lib/libc++.1.dylib` — it comes with the macOS SDK — so
+`tools/fetch_real_corpus.sh` cross-builds it from apple/llvm-project
+`stable/20240123` into `<prefix>/lib/` on the first run (`-install_name
+/usr/lib/libc++.1.dylib`). Node, the four nghttp2 tools and every other C++
+guest resolve it from the farm like any other bottle dylib. The build is not
+byte-reproducible (`LC_UUID` and `__LINKEDIT` ordering vary), but sections,
+symbols and addresses are.
+
 ## Corpus
 
 | Tool | Bottle | Binary SHA-256 | Size | Built with |

@@ -107,6 +107,14 @@ for f in "$PREFIX"/*/*/lib/*.dylib; do
 done
 shopt -u nullglob
 
+# /usr/lib/libc++.1.dylib ships with the macOS SDK, not with any bottle, so it
+# is cross-built once from Apple's sources (Zig + a sparse clone) straight into
+# the farm. Every C++ guest (node, the nghttp2 tools) resolves it there.
+if [ ! -f "$PREFIX/lib/libc++.1.dylib" ]; then
+    echo "building libc++.1.dylib (first run: sparse clone of apple/llvm-project)..."
+    "$(dirname "$0")/build_libcxx_darwin.sh" "$PREFIX/lib"
+fi
+
 check() { # path expected-sha
     local got
     got="$(sha256sum "$1" | cut -d' ' -f1)"

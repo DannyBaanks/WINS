@@ -750,21 +750,16 @@ else
 fi
 
 # 28d. Node 22.4.0: the first C++ guest. /usr/lib/libc++.1.dylib ships with the
-#      macOS SDK, so the gate cross-builds Apple's libc++ once (Zig + sparse
-#      clone) and passes it as an extra --lib-dir ahead of the corpus.
+#      macOS SDK, so tools/fetch_real_corpus.sh cross-builds Apple's libc++
+#      into the corpus farm and every C++ guest (node, nghttp2) resolves it
+#      there like any other bottle dylib.
 NODE="$CORPUS/node/22.4.0/bin/node"
-LIBCXX_DIR="$ROOT/zig-out/libcxx"
 if [ -x "$NODE" ]; then
-    if [ ! -f "$LIBCXX_DIR/libc++.1.dylib" ]; then
-        if ! "$ROOT/tools/build_libcxx_darwin.sh" "$LIBCXX_DIR" >/tmp/wins-libcxx.log 2>&1; then
-            echo "INFO  libc++ build failed: $(tail -2 /tmp/wins-libcxx.log | tr '\n' ' ')"
-        fi
-    fi
-    if [ -f "$LIBCXX_DIR/libc++.1.dylib" ]; then
+    if [ -f "$CORPUS/lib/libc++.1.dylib" ]; then
         nrun() {
             local code="$1" out rc
             set +e
-            out="$("$LOADER" --quiet --no-evidence --lib-dir "$LIBCXX_DIR" --lib-dir "$CORPUS/lib" "$NODE" -e "$code" 2>/tmp/wins-node.err)"
+            out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$NODE" -e "$code" 2>/tmp/wins-node.err)"
             rc=$?
             set -e
             if [ "$rc" -ne 0 ]; then
@@ -801,7 +796,7 @@ if [ -x "$NODE" ]; then
             if [ "$out" = "200" ]; then ok "node https example.com"; else bad "node https: $out"; fi
         fi
     else
-        bad "node: libc++.1.dylib unavailable (zig or git missing)"
+        bad "node: libc++.1.dylib missing from corpus (run tools/fetch_real_corpus.sh)"
     fi
 else
     bad "node missing from corpus"

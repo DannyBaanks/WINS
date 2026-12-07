@@ -4,9 +4,10 @@
 # nghttp, ...) resolve /usr/lib/libc++.1.dylib, which ships with the macOS SDK
 # and not with any bottle.
 #
-# The dylib is deliberately NOT part of the corpus: a few weak symbols stay
-# local (std::bad_array_new_length) and break guests that need them exported.
-# Pass it as an extra --lib-dir ahead of the corpus lib dir.
+# tools/fetch_real_corpus.sh cross-builds it into the corpus farm on the first
+# run, so guests resolve it as /usr/lib/libc++.1.dylib like any other dylib.
+# Byte-identical rebuilds are not guaranteed (LC_UUID and __LINKEDIT ordering
+# vary); sections, symbols and addresses are identical.
 #
 # Usage: tools/build_libcxx_darwin.sh [out-dir]   (default: zig-out/libcxx)
 #   LIBCXX_BRANCH  apple/llvm-project branch (default stable/20240123)
@@ -67,6 +68,11 @@ if [ "$kind" = "abi" ]; then
     DEFS="$DEFS -D_LIBCXXABI_BUILDING_LIBRARY -D_LIBCPP_ENABLE_CXX17_REMOVED_UNEXPECTED_FUNCTIONS"
 else
     DEFS="$DEFS -D_LIBCPP_BUILDING_LIBRARY"
+    # On Darwin std::exception_ptr lives in libc++.1.dylib (not in a separate
+    # libc++abi.dylib), so exception.cpp must use libc++abi's refcount hooks.
+    case "$src" in
+        libcxx/src/exception.cpp) DEFS="$DEFS -D_LIBCPPABI_VERSION=15000 -DLIBCXX_BUILDING_LIBCXXABI" ;;
+    esac
 fi
 exec zig c++ -target x86_64-macos -nostdinc -nostdinc++ $STD -O1 -fPIC \
     -fvisibility=default $DEFS \
@@ -92,12 +98,23 @@ int __cxa_thread_atexit_impl(void (*dtor)(void *), void *obj, void *dso) {
 C
 zig cc -target x86_64-macos -c -o "$OBJ/thread_atexit.o" "$OBJ/thread_atexit.c"
 
-# libc++/libc++abi both define these; keep libc++'s constructors and
-# libc++abi's terminate/new_handler.
-rm -f "$OBJ"/abi_stdlib_exception.o "$OBJ"/abi_stdlib_typeinfo.o \
-      "$OBJ"/abi_stdlib_stdexcept.o "$OBJ"/abi_cxa_noexception.o \
-      "$OBJ"/libcxx_exception.o "$OBJ"/libcxx_new_handler.o
+# libc++/libc++abi both define the exception classes; keep libc++abi's
+# out-of-line copies (abi_stdlib_exception.o) because they are the only
+# *externally visible* definitions of std::bad_alloc and
+# std::bad_array_new_length. Deleting it leaves the dylib with nothing but
+# local stubs for those names, and any guest that imports them (nghttp links
+# them strongly) fails to bind. libc++'s own exception.cpp also defines them,
+# so it stays deleted, together with libc++abi's terminate/new_handler
+# duplicates.
+rm -f "$OBJ"/abi_stdlib_typeinfo.o "$OBJ"/abi_stdlib_stdexcept.o \
+      "$OBJ"/abi_cxa_noexception.o "$OBJ"/libcxx_new_handler.o
 find "$OBJ" -name '*.o' -size 0 -delete
+
+# LIBCXX_KEEP_OBJ=<dir> keeps the compiled objects for symbol-level debugging.
+if [ -n "${LIBCXX_KEEP_OBJ:-}" ]; then
+    mkdir -p "$LIBCXX_KEEP_OBJ"
+    cp "$OBJ"/*.o "$LIBCXX_KEEP_OBJ"/
+fi
 
 mkdir -p "$OUT"
 zig c++ -target x86_64-macos -dynamiclib \
