@@ -67,6 +67,12 @@ const KqInstance = struct {
     user_eventfd: i32 = -1,
     user_ident: usize = 0,
     regs: [MAX_FDS]Registration = [_]Registration{.{}} ** MAX_FDS,
+    // Last udata the guest registered per fd (tombstone). Real kqueue keeps the
+    // udata with the queued event even if the fd is later closed and its
+    // bookkeeping deregistered; Go's netpoll digests such stale events via the
+    // pollDesc fdseq tag. We need the same guarantee because our epoll backend
+    // copies the event (fd+mask) and looks up udata separately afterwards.
+    tomb: [MAX_FDS]?*anyopaque = [_]?*anyopaque{null} ** MAX_FDS,
     mutex: [64]u8 align(8) = .{0} ** 64,
 };
 
@@ -98,6 +104,7 @@ fn resetInstance(inst: *KqInstance) void {
     inst.user_eventfd = -1;
     inst.user_ident = 0;
     for (&inst.regs) |*r| r.* = .{};
+    for (&inst.tomb) |*t| t.* = null;
 }
 
 /// Pick a slot: free, or one whose kqueue fd the guest has closed.
@@ -168,7 +175,14 @@ fn udataFor(inst: *KqInstance, fd: i32) ?*anyopaque {
     _ = pthread_mutex_lock(&inst.mutex);
     defer _ = pthread_mutex_unlock(&inst.mutex);
     if (findReg(inst, fd)) |r| return r.udata;
-    return null;
+    // Stale event: the fd's registration was wiped (noteClosed, from a
+    // concurrent close on another thread) between epoll_wait's copy-out and
+    // this emission. Deliver the guest's last registered udata so the guest
+    // decodes its own tagged pointer and discards the event exactly as on
+    // real darwin (stale-pollDesc fdseq check). Never emit null for an fd the
+    // guest registered: null decodes as pd=nil inside the guest's netpoll.
+    const idx: usize = @as(usize, @as(u32, @bitCast(fd))) & (MAX_FDS - 1);
+    return inst.tomb[idx];
 }
 
 fn filterToEpoll(filter: i16) ?u32 {
@@ -180,6 +194,10 @@ fn filterToEpoll(filter: i16) ?u32 {
 }
 
 fn apply(inst: *KqInstance, fd: i32, want: u32, add: bool, udata: ?*anyopaque) void {
+    if (std.c.getenv("WINS_MACHO_KEVENT_LOG") != null) {
+        const udp: usize = if (udata) |u| @intFromPtr(u) else 0;
+        std.debug.print("[kq.apply] fd={d} add={} want=0x{x} udata=0x{x}\n", .{ fd, add, want, udp });
+    }
     _ = pthread_mutex_lock(&inst.mutex);
     defer _ = pthread_mutex_unlock(&inst.mutex);
     var reg = findReg(inst, fd);
@@ -192,7 +210,15 @@ fn apply(inst: *KqInstance, fd: i32, want: u32, add: bool, udata: ?*anyopaque) v
             reg.?.udata = null;
             reg.?.live = false;
         }
-        if (udata != null) reg.?.udata = udata;
+        if (udata) |u| {
+            reg.?.udata = u;
+            // Tombstone write (held under inst.mutex): last udata ever
+            // registered for this fd, used by udataFor to survive races where
+            // a concurrent close wipes the registration between epoll_wait's
+            // copy-out and the emission of an already-queued event.
+            const idx: usize = @as(usize, @as(u32, @bitCast(fd))) & (MAX_FDS - 1);
+            inst.tomb[idx] = u;
+        }
         if ((want & EPOLLONESHOT) != 0) reg.?.oneshot = true;
         const mask = want & ~@as(u32, EPOLLONESHOT);
         reg.?.events |= mask;
@@ -249,6 +275,9 @@ pub fn kevent(
         while (i < @as(usize, @intCast(nchanges))) : (i += 1) {
             const ch = list[i];
             if (ch.filter == EVFILT_USER) {
+                if (std.c.getenv("WINS_MACHO_KEVENT_LOG") != null) {
+                    std.debug.print("[kq.user] ident=0x{x} flags=0x{x} fflags=0x{x} eventfd={d} user_ident=0x{x}\n", .{ ch.ident, ch.flags, ch.fflags, inst.user_eventfd, inst.user_ident });
+                }
                 if ((ch.flags & EV_ADD) != 0) inst.user_ident = ch.ident;
                 if ((ch.fflags & NOTE_TRIGGER) != 0 and inst.user_eventfd >= 0) {
                     const one: [8]u8 = .{ 1, 0, 0, 0, 0, 0, 0, 0 };
@@ -307,15 +336,17 @@ pub fn kevent(
         }
         const fd: i32 = pe.data.fd;
         const flags: u16 = if ((pe.events & (EPOLLERR | EPOLLHUP)) != 0) EV_EOF else 0;
+        const ud = udataFor(inst, fd);
+        if (std.c.getenv("WINS_MACHO_KEVENT_LOG") != null) {
+            const udp: usize = if (ud) |u| @intFromPtr(u) else 0;
+            std.debug.print("[kevent] fd={d} epoll=0x{x} udata=0x{x}\n", .{ fd, pe.events, udp });
+        }
         if ((pe.events & EPOLLIN) != 0) {
-            eventlist.?[out] = .{ .ident = @intCast(fd), .filter = EVFILT_READ, .flags = flags, .fflags = 0, .data = 0, .udata = udataFor(inst, fd) };
-            if (std.c.getenv("WINS_MACHO_KEVENT_LOG") != null) {
-                std.debug.print("[kevent] fd={d} READ epoll=0x{x}\n", .{ fd, pe.events });
-            }
+            eventlist.?[out] = .{ .ident = @intCast(fd), .filter = EVFILT_READ, .flags = flags, .fflags = 0, .data = 0, .udata = ud };
             out += 1;
         }
         if (out < max and (pe.events & EPOLLOUT) != 0) {
-            eventlist.?[out] = .{ .ident = @intCast(fd), .filter = EVFILT_WRITE, .flags = flags, .fflags = 0, .data = 0, .udata = udataFor(inst, fd) };
+            eventlist.?[out] = .{ .ident = @intCast(fd), .filter = EVFILT_WRITE, .flags = flags, .fflags = 0, .data = 0, .udata = ud };
             out += 1;
         }
     }

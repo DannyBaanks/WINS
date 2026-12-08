@@ -750,21 +750,16 @@ else
 fi
 
 # 28d. Node 22.4.0: the first C++ guest. /usr/lib/libc++.1.dylib ships with the
-#      macOS SDK, so the gate cross-builds Apple's libc++ once (Zig + sparse
-#      clone) and passes it as an extra --lib-dir ahead of the corpus.
+#      macOS SDK, so tools/fetch_real_corpus.sh cross-builds Apple's libc++
+#      into the corpus farm and every C++ guest (node, nghttp2) resolves it
+#      there like any other bottle dylib.
 NODE="$CORPUS/node/22.4.0/bin/node"
-LIBCXX_DIR="$ROOT/zig-out/libcxx"
 if [ -x "$NODE" ]; then
-    if [ ! -f "$LIBCXX_DIR/libc++.1.dylib" ]; then
-        if ! "$ROOT/tools/build_libcxx_darwin.sh" "$LIBCXX_DIR" >/tmp/wins-libcxx.log 2>&1; then
-            echo "INFO  libc++ build failed: $(tail -2 /tmp/wins-libcxx.log | tr '\n' ' ')"
-        fi
-    fi
-    if [ -f "$LIBCXX_DIR/libc++.1.dylib" ]; then
+    if [ -f "$CORPUS/lib/libc++.1.dylib" ]; then
         nrun() {
             local code="$1" out rc
             set +e
-            out="$("$LOADER" --quiet --no-evidence --lib-dir "$LIBCXX_DIR" --lib-dir "$CORPUS/lib" "$NODE" -e "$code" 2>/tmp/wins-node.err)"
+            out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$NODE" -e "$code" 2>/tmp/wins-node.err)"
             rc=$?
             set -e
             if [ "$rc" -ne 0 ]; then
@@ -788,6 +783,10 @@ if [ -x "$NODE" ]; then
             ''|*[!0-9]*) bad "node os.cpus: $out" ;;
             *) [ "$out" -gt 0 ] && ok "node os.cpus: $out CPUs" || bad "node os.cpus: $out" ;;
         esac
+        out="$(nrun 'const os=require("os"); console.log(os.totalmem()>0 && os.freemem()>0 && os.freemem()<os.totalmem())' | tail -1)"
+        if [ "$out" = "true" ]; then ok "node os.totalmem/os.freemem"; else bad "node memory info: $out"; fi
+        out="$(nrun 'console.log(process.memoryUsage().rss>0)' | tail -1)"
+        if [ "$out" = "true" ]; then ok "node process.memoryUsage().rss"; else bad "node rss: $out"; fi
         out="$(nrun 'new Promise(r=>setTimeout(r,10)).then(()=>console.log("promise"))' | tail -1)"
         if [ "$out" = "promise" ]; then ok "node timers/promise"; else bad "node promise: $out"; fi
         out="$(nrun 'const http=require("http"); const s=http.createServer((q,r)=>r.end("pong")); s.listen(0,"127.0.0.1",()=>{const p=s.address().port; http.get("http://127.0.0.1:"+p,r=>{let b="";r.on("data",d=>b+=d);r.on("end",()=>{console.log(b);s.close()})})})' | tail -1)"
@@ -797,7 +796,7 @@ if [ -x "$NODE" ]; then
             if [ "$out" = "200" ]; then ok "node https example.com"; else bad "node https: $out"; fi
         fi
     else
-        bad "node: libc++.1.dylib unavailable (zig or git missing)"
+        bad "node: libc++.1.dylib missing from corpus (run tools/fetch_real_corpus.sh)"
     fi
 else
     bad "node missing from corpus"
@@ -843,7 +842,85 @@ run_fixture target_g_swift 42 ""
 run_fixture target_i_swift_runtime 0 "swift_runtime_ok total=42 deinit=3"
 run_fixture target_j_swift_stdlib 0 "swift_stdlib_ok wins-swift: 60 okVal=21"
 
-# 30. Darwin ABI conformance suite: each tests/abi program asserts struct
+# 30. cmake 4.4.3 (C++/libc++): --version, -E copy byte-faithful, -P script mode.
+CMAKE="$CORPUS/cmake/4.4.3/bin/cmake"
+if [ -x "$CMAKE" ]; then
+    set +e
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$CMAKE" --version)"
+    rc=$?
+    set -e
+    case "$out" in
+        *"cmake version 4.4.3"*) ok "cmake --version: 4.4.3" ;;
+        *) bad "cmake --version: rc=$rc $out" ;;
+    esac
+    printf 'contenido-original\n' > "$TMP/cmake_src.txt"
+    printf 'file(WRITE "smoke_w.txt" "hello wins\\n")\nfile(READ "smoke_w.txt" c)\nmessage(STATUS "content=[${c}]")\nfile(MD5 "smoke_w.txt" m)\nmessage(STATUS "md5=${m}")\n' > "$TMP/smoke.cmake"
+    set +e
+    (cd "$TMP" && "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$CMAKE" -E copy cmake_src.txt cmake_dst.txt)
+    copy_rc=$?
+    out="$(cd "$TMP" && "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$CMAKE" -P smoke.cmake 2>&1)"
+    script_rc=$?
+    set -e
+    if [ "$copy_rc" -eq 0 ] && cmp -s "$TMP/cmake_src.txt" "$TMP/cmake_dst.txt"; then
+        ok "cmake -E copy: destination byte-identical (copyfile CLONE path)"
+    else
+        bad "cmake -E copy: rc=$copy_rc or bytes differ"
+    fi
+    case "$out" in
+        *"content=[hello wins"*"md5=413b94cd10f5b16ff1744fe8d40f6d99"*)
+            ok "cmake -P: WRITE/READ/MD5 run, md5 matches host" ;;
+        *) bad "cmake -P: rc=$script_rc $out" ;;
+    esac
+else
+    bad "cmake missing from corpus"
+fi
+
+# 31. ninja 1.13.2 (C++/libc++): --version + one real rule job (spawn/dup2 child).
+NINJA="$CORPUS/ninja/1.13.2/bin/ninja"
+if [ -x "$NINJA" ]; then
+    set +e
+    out="$("$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$NINJA" --version)"
+    rc=$?
+    set -e
+    [ "$out" = "1.13.2" ] && ok "ninja --version: $out" || bad "ninja --version: rc=$rc $out"
+    printf 'rule say\n  command = echo built-$out > $out\nbuild out1: say\ndefault out1\n' > "$TMP/build.ninja"
+    set +e
+    out="$(cd "$TMP" && "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$NINJA" -f build.ninja 2>&1)"
+    rc=$?
+    built="$(cat "$TMP/out1" 2>/dev/null)"
+    set -e
+    if [ "$rc" -eq 0 ] && [ "$built" = "built-out1" ]; then
+        ok "ninja rule executed: out1=built-out1 (posix_spawn child, pselect loop)"
+    else
+        bad "ninja build: rc=$rc out=$built log=$out"
+    fi
+else
+    bad "ninja missing from corpus"
+fi
+
+# 32. 7-Zip 26.02 (C++/libc++): archive roundtrip create + verify (LZMA2).
+SEVENZIP="$CORPUS/sevenzip/26.02/bin/7zz"
+if [ -x "$SEVENZIP" ]; then
+    printf 'contenido-original\n' > "$TMP/7z_src.txt"
+    set +e
+    a_out="$(cd "$TMP" && "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$SEVENZIP" a -bd roundtrip.7z 7z_src.txt 2>&1)"
+    a_rc=$?
+    t_out="$(cd "$TMP" && "$LOADER" --quiet --no-evidence --lib-dir "$CORPUS/lib" "$SEVENZIP" t -bd roundtrip.7z 2>&1)"
+    t_rc=$?
+    set -e
+    case "$a_out" in
+        *"Everything is Ok"*) ok "7zz a: archive created (LZMA2)" ;;
+        *) bad "7zz a: rc=$a_rc $a_out" ;;
+    esac
+    case "$t_out" in
+        *"Everything is Ok"*) ok "7zz t: archive verified" ;;
+        *) bad "7zz t: rc=$t_rc $t_out" ;;
+    esac
+else
+    bad "7zz missing from corpus"
+fi
+
+# 33. Darwin ABI conformance suite: each tests/abi program asserts struct
 #     layouts, constants and loader semantics (errno, signals+siginfo, jmp_buf,
 #     sockets/kqueue, sysctl/mounts/rusage, dlopen+dladdr). Built on demand with
 #     zig cc; no bottle corpus needed. Then the dyld resolution fixtures.

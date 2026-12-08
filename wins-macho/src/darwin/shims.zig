@@ -1186,7 +1186,6 @@ fn shim_getenv(name: [*:0]const u8) callconv(.c) ?[*:0]u8 {
     return getenv(name);
 }
 
-
 // ---- mutable guest environment -------------------------------------------------
 // Guest setenv/unsetenv/putenv must NOT touch the loader's own environ: Zig's
 // start code caches a [:null] slice over the C environ array, and glibc reallocs
@@ -1369,8 +1368,6 @@ fn shim_abort() callconv(.c) noreturn {
     stats.finish();
     abort();
 }
-
-
 
 fn shim_darwin_error() callconv(.c) *c_int {
     // record() clears the slot for the direct readers Go 1.26 introduced; a
@@ -4895,13 +4892,31 @@ const c_uctx = @cImport({
     @cInclude("ucontext.h");
 });
 
-const DarwinRegs64 = extern struct {
-    rax: u64, rbx: u64, rcx: u64, rdx: u64, rdi: u64, rsi: u64, rbp: u64, rsp: u64,
-    r8: u64, r9: u64, r10: u64, r11: u64, r12: u64, r13: u64, r14: u64, r15: u64,
-    rip: u64, rflags: u64, cs: u64, fs: u64, gs: u64,
+pub const DarwinRegs64 = extern struct {
+    rax: u64,
+    rbx: u64,
+    rcx: u64,
+    rdx: u64,
+    rdi: u64,
+    rsi: u64,
+    rbp: u64,
+    rsp: u64,
+    r8: u64,
+    r9: u64,
+    r10: u64,
+    r11: u64,
+    r12: u64,
+    r13: u64,
+    r14: u64,
+    r15: u64,
+    rip: u64,
+    rflags: u64,
+    cs: u64,
+    fs: u64,
+    gs: u64,
 };
-const DarwinExceptionState64 = extern struct { trapno: u16, cpu: u16, err: u32, faultvaddr: u64 };
-const DarwinUContext = extern struct {
+pub const DarwinExceptionState64 = extern struct { trapno: u16, cpu: u16, err: u32, faultvaddr: u64 };
+pub const DarwinUContext = extern struct {
     uc_onstack: i32,
     uc_sigmask: u32,
     uc_stack: DarwinStackT,
@@ -4909,9 +4924,17 @@ const DarwinUContext = extern struct {
     uc_mcsize: u64,
     uc_mcontext: ?*anyopaque,
 };
-const DarwinSiginfo = extern struct {
-    si_signo: i32, si_errno: i32, si_code: i32, si_pid: i32, si_uid: u32, si_status: i32,
-    si_addr: u64, si_value: [8]u8, si_band: i64, pad: [7]u64,
+pub const DarwinSiginfo = extern struct {
+    si_signo: i32,
+    si_errno: i32,
+    si_code: i32,
+    si_pid: i32,
+    si_uid: u32,
+    si_status: i32,
+    si_addr: u64,
+    si_value: [8]u8,
+    si_band: i64,
+    pad: [7]u64,
 };
 
 const GuestSigAction = struct { darwin_sig: c_int, handler: usize, flags: c_int, siginfo: bool };
@@ -4919,8 +4942,22 @@ var guest_sig_actions: [65]?GuestSigAction = .{null} ** 65;
 
 fn linuxToDarwinSignal(lx: c_int) c_int {
     return switch (lx) {
-        7 => 10, 31 => 12, 23 => 16, 19 => 17, 20 => 18, 18 => 19, 17 => 20, 29 => 23,
-        24 => 24, 25 => 25, 26 => 26, 27 => 27, 28 => 28, 10 => 30, 12 => 31, else => lx,
+        7 => 10,
+        31 => 12,
+        23 => 16,
+        19 => 17,
+        20 => 18,
+        18 => 19,
+        17 => 20,
+        29 => 23,
+        24 => 24,
+        25 => 25,
+        26 => 26,
+        27 => 27,
+        28 => 28,
+        10 => 30,
+        12 => 31,
+        else => lx,
     };
 }
 
@@ -5012,14 +5049,140 @@ fn guestSigTrampoline(lsig: c_int, info: ?*const anyopaque, uctx: ?*anyopaque) c
     }
 }
 
+/// True register/SIGINFO state decoded from a guest-forwarded Darwin context.
+const GuestForwardState = struct {
+    si_code: i32,
+    si_addr: u64,
+    rip: u64,
+    rsp: u64,
+    rbp: u64,
+    rax: u64,
+    rdi: u64,
+    rsi: u64,
+    rdx: u64,
+    r8: u64,
+    r9: u64,
+    rcx: u64,
+    rbx: u64,
+    r14: u64,
+    cs: u64,
+    fs: u64,
+    gs: u64,
+};
+
+pub fn decodeDarwinForward(info: ?*const anyopaque, uctx: ?*const anyopaque) GuestForwardState {
+    var st: GuestForwardState = std.mem.zeroes(GuestForwardState);
+    if (info) |ip| {
+        const si: *const DarwinSiginfo = @ptrCast(@alignCast(ip));
+        st.si_code = si.si_code;
+        st.si_addr = si.si_addr;
+    }
+    if (uctx) |up| {
+        const uc: *const DarwinUContext = @ptrCast(@alignCast(up));
+        if (uc.uc_mcontext) |mcp| {
+            const mc_bytes: [*]const u8 = @ptrCast(mcp);
+            const regs: *const DarwinRegs64 = @ptrCast(@alignCast(mc_bytes + 16));
+            st.rip = regs.rip;
+            st.rsp = regs.rsp;
+            st.rbp = regs.rbp;
+            st.rax = regs.rax;
+            st.rdi = regs.rdi;
+            st.rsi = regs.rsi;
+            st.rdx = regs.rdx;
+            st.r8 = regs.r8;
+            st.r9 = regs.r9;
+            st.rcx = regs.rcx;
+            st.rbx = regs.rbx;
+            st.r14 = regs.r14;
+            st.cs = regs.cs;
+            st.fs = regs.fs;
+            st.gs = regs.gs;
+        }
+    }
+    return st;
+}
+
+/// Forward target for signals the guest's Go runtime declines on threads with
+/// no g and re-dispatches to the "previous handler" it discovered via our
+/// sigaction oact. runtime.sigfwd calls here with the DARWIN-layout siginfo
+/// and ucontext built by guestSigTrampoline; the boot handler
+/// (handleDarwinSyscallOrCrash) speaks only kernel LINUX layouts and would
+/// misdecode these — fabricating rip=rsp=&sigtramp, addr=0x0 and killing
+/// healthy runs with a garbage report (the flaky CI rc=139). Decode our own
+/// layout and report the TRUE faulting state. Fault-class signals end the run
+/// (resuming would sigreturn straight into the fault again, forever); benign
+/// forwards are dropped so the interrupted context resumes cleanly.
+fn guestForwardHandler(darwin_sig: c_int, info: ?*const anyopaque, uctx: ?*const anyopaque) callconv(.c) void {
+    const lx_sig = translateDarwinSignal(darwin_sig);
+    const fault_class = switch (darwin_sig) {
+        4, 5, 6, 8, 10, 11 => true, // ILL TRAP ABRT FPE BUS SEGV (darwin numbering)
+        else => false,
+    };
+    const st = decodeDarwinForward(info, uctx);
+
+    if (!fault_class) {
+        // Bookkeeping signal (SIGURG preemption, SIGPIPE, ...): nobody owns it
+        // after the guest's forward, so drop it and resume the interrupted
+        // context instead of crashing the run.
+        if (trace.active_tracer) |t| {
+            t.record(.SIGNAL, "guest_forward sig={d} dropped rip=0x{x}", .{ darwin_sig, st.rip });
+        }
+        if (shim_log_enabled) {
+            std.debug.print("[guestForward] dropped non-fault sig={d} rip=0x{x}\n", .{ darwin_sig, st.rip });
+        }
+        return;
+    }
+
+    if (trace.active_tracer) |t| {
+        t.record(.SIGNAL, "guest_forward fault sig={d} rip=0x{x} addr=0x{x} rax=0x{x}", .{ darwin_sig, st.rip, st.si_addr, st.rax });
+    }
+
+    const rip_mod = signals.moduleFor(st.rip);
+    const rip_host_off = signals.host_module_offset;
+    const rip_off: usize = if (st.rip >= signals.active_image_base) st.rip - signals.active_image_base else 0;
+    std.debug.print(
+        "\n=== WINS-MACHO CRASH (guest-forwarded; Go runtime declined fault: no g or curg) ===\nsignal={d} (darwin) linux_sig={d} si_code={d} rip=0x{x} module={s} module_off=0x{x} base=0x{x} off=0x{x} rsp=0x{x} addr=0x{x}\nrax=0x{x} rdi=0x{x} rsi=0x{x} rdx=0x{x} rbp=0x{x}\nr8=0x{x} r9=0x{x} rcx=0x{x} rbx=0x{x} r14=0x{x} cs=0x{x} fs=0x{x} gs=0x{x}\n",
+        .{ darwin_sig, lx_sig, st.si_code, st.rip, rip_mod, rip_host_off, signals.active_image_base, rip_off, st.rsp, st.si_addr, st.rax, st.rdi, st.rsi, st.rdx, st.rbp, st.r8, st.r9, st.rcx, st.rbx, st.r14, st.cs, st.fs, st.gs },
+    );
+    if (trace.active_tracer) |t| {
+        std.debug.print("last_event={s} last_shim={s}\n", .{
+            if (t.last_event) |e| @tagName(e) else "none",
+            t.last_shim orelse "none",
+        });
+    }
+
+    if (std.c.getenv("WINS_MACHO_BACKTRACE") != null and st.rsp != 0) {
+        std.debug.print("stack:", .{});
+        var i: usize = 0;
+        while (i < 8) : (i += 1) {
+            const slot: *const usize = @ptrFromInt(st.rsp + i * 8);
+            const v = slot.*;
+            if (signals.imageOffsetFor(v)) |ioff| {
+                std.debug.print(" [0x{x}:{s}+0x{x}]", .{ v, signals.moduleFor(v), ioff });
+            } else {
+                std.debug.print(" [0x{x}:{s}+0x0]", .{ v, signals.moduleFor(v) });
+            }
+        }
+        std.debug.print("\n", .{});
+    }
+
+    stats.finish();
+    std.os.linux.exit_group(@intCast(128 + @as(u8, @truncate(@as(u32, @bitCast(lx_sig))))));
+}
+
 fn shim_sigaction(darwin_sig: c_int, act: ?*const DarwinSigaction, oact: ?*DarwinSigaction) callconv(.c) c_int {
     record("_sigaction");
     // Diagnostic: keep the loader's crash report instead of the guest's handler
     // (guest handlers expect Darwin siginfo/ucontext layouts we do not translate).
+    var eff_act = act;
     if (std.c.getenv("WINS_MACHO_KEEP_CRASH_HANDLER") != null and
         (darwin_sig == 11 or darwin_sig == 4 or darwin_sig == 10 or darwin_sig == 6))
     {
-        return 0;
+        // Keep the loader's crash handler installed for kernel deliveries, but
+        // a caller that asked for the previous action still deserves a real
+        // answer instead of its uninitialized stack memory.
+        eff_act = null;
+        if (oact == null) return 0;
     }
     if (shim_log_enabled) {
         if (act) |a| {
@@ -5046,7 +5209,7 @@ fn shim_sigaction(darwin_sig: c_int, act: ?*const DarwinSigaction, oact: ?*Darwi
     }
     var lx_act: std.os.linux.Sigaction = undefined;
     var lx_oact: std.os.linux.Sigaction = undefined;
-    const lx_act_ptr: ?*const std.os.linux.Sigaction = if (act) |a| blk: {
+    const lx_act_ptr: ?*const std.os.linux.Sigaction = if (eff_act) |a| blk: {
         var flags: u32 = 0;
         if ((a.sa_flags & 0x0001) != 0) flags |= 0x08000000; // SA_ONSTACK
         if ((a.sa_flags & 0x0002) != 0) flags |= 0x10000000; // SA_RESTART
@@ -5094,8 +5257,20 @@ fn shim_sigaction(darwin_sig: c_int, act: ?*const DarwinSigaction, oact: ?*Darwi
         if ((lx_oact.flags & 0x80000000) != 0) dflags |= 0x0004;
         if ((lx_oact.flags & 0x40000000) != 0) dflags |= 0x0010;
         if ((lx_oact.flags & 0x00000004) != 0) dflags |= 0x0040;
+        var prev_handler: usize = @intFromPtr(lx_oact.handler.handler);
+        if (prev_handler == @intFromPtr(&signals.handleDarwinSyscallOrCrash) or
+            prev_handler == @intFromPtr(&guestSigTrampoline))
+        {
+            // The only caller of this "previous handler" is the guest's
+            // runtime.sigfwd, which passes the DARWIN layouts built by
+            // guestSigTrampoline above. The boot handler would misdecode
+            // them as LINUX gregs (fabricated rip=rsp=&sigtramp, addr=0x0)
+            // and kill healthy runs with a garbage rc=139 report. Report
+            // the darwin-aware forward stub instead.
+            prev_handler = @intFromPtr(&guestForwardHandler);
+        }
         oa.* = .{
-            .handler = @intFromPtr(lx_oact.handler.handler),
+            .handler = prev_handler,
             .sa_mask = linuxSigsetToDarwin(lx_oact.mask),
             .sa_flags = dflags,
         };
@@ -5920,25 +6095,614 @@ fn ccFinal(comptime H: type, md: [*]u8, ctx: *anyopaque) c_int {
     return 1;
 }
 
-fn shim_CC_MD5_Init(c: *anyopaque) callconv(.c) c_int { record("_CC_MD5_Init"); return ccInit(std.crypto.hash.Md5, c); }
-fn shim_CC_MD5_Update(c: *anyopaque, d: ?*const anyopaque, n: u32) callconv(.c) c_int { record("_CC_MD5_Update"); return ccUpdate(std.crypto.hash.Md5, c, d, n); }
-fn shim_CC_MD5_Final(md: [*]u8, c: *anyopaque) callconv(.c) c_int { record("_CC_MD5_Final"); return ccFinal(std.crypto.hash.Md5, md, c); }
+fn shim_CC_MD5_Init(c: *anyopaque) callconv(.c) c_int {
+    record("_CC_MD5_Init");
+    return ccInit(std.crypto.hash.Md5, c);
+}
+fn shim_CC_MD5_Update(c: *anyopaque, d: ?*const anyopaque, n: u32) callconv(.c) c_int {
+    record("_CC_MD5_Update");
+    return ccUpdate(std.crypto.hash.Md5, c, d, n);
+}
+fn shim_CC_MD5_Final(md: [*]u8, c: *anyopaque) callconv(.c) c_int {
+    record("_CC_MD5_Final");
+    return ccFinal(std.crypto.hash.Md5, md, c);
+}
 
-fn shim_CC_SHA1_Init(c: *anyopaque) callconv(.c) c_int { record("_CC_SHA1_Init"); return ccInit(std.crypto.hash.Sha1, c); }
-fn shim_CC_SHA1_Update(c: *anyopaque, d: ?*const anyopaque, n: u32) callconv(.c) c_int { record("_CC_SHA1_Update"); return ccUpdate(std.crypto.hash.Sha1, c, d, n); }
-fn shim_CC_SHA1_Final(md: [*]u8, c: *anyopaque) callconv(.c) c_int { record("_CC_SHA1_Final"); return ccFinal(std.crypto.hash.Sha1, md, c); }
+fn shim_CC_SHA1_Init(c: *anyopaque) callconv(.c) c_int {
+    record("_CC_SHA1_Init");
+    return ccInit(std.crypto.hash.Sha1, c);
+}
+fn shim_CC_SHA1_Update(c: *anyopaque, d: ?*const anyopaque, n: u32) callconv(.c) c_int {
+    record("_CC_SHA1_Update");
+    return ccUpdate(std.crypto.hash.Sha1, c, d, n);
+}
+fn shim_CC_SHA1_Final(md: [*]u8, c: *anyopaque) callconv(.c) c_int {
+    record("_CC_SHA1_Final");
+    return ccFinal(std.crypto.hash.Sha1, md, c);
+}
 
-fn shim_CC_SHA256_Init(c: *anyopaque) callconv(.c) c_int { record("_CC_SHA256_Init"); return ccInit(std.crypto.hash.sha2.Sha256, c); }
-fn shim_CC_SHA256_Update(c: *anyopaque, d: ?*const anyopaque, n: u32) callconv(.c) c_int { record("_CC_SHA256_Update"); return ccUpdate(std.crypto.hash.sha2.Sha256, c, d, n); }
-fn shim_CC_SHA256_Final(md: [*]u8, c: *anyopaque) callconv(.c) c_int { record("_CC_SHA256_Final"); return ccFinal(std.crypto.hash.sha2.Sha256, md, c); }
+fn shim_CC_SHA256_Init(c: *anyopaque) callconv(.c) c_int {
+    record("_CC_SHA256_Init");
+    return ccInit(std.crypto.hash.sha2.Sha256, c);
+}
+fn shim_CC_SHA256_Update(c: *anyopaque, d: ?*const anyopaque, n: u32) callconv(.c) c_int {
+    record("_CC_SHA256_Update");
+    return ccUpdate(std.crypto.hash.sha2.Sha256, c, d, n);
+}
+fn shim_CC_SHA256_Final(md: [*]u8, c: *anyopaque) callconv(.c) c_int {
+    record("_CC_SHA256_Final");
+    return ccFinal(std.crypto.hash.sha2.Sha256, md, c);
+}
 
-fn shim_CC_SHA384_Init(c: *anyopaque) callconv(.c) c_int { record("_CC_SHA384_Init"); return ccInit(std.crypto.hash.sha2.Sha384, c); }
-fn shim_CC_SHA384_Update(c: *anyopaque, d: ?*const anyopaque, n: u32) callconv(.c) c_int { record("_CC_SHA384_Update"); return ccUpdate(std.crypto.hash.sha2.Sha384, c, d, n); }
-fn shim_CC_SHA384_Final(md: [*]u8, c: *anyopaque) callconv(.c) c_int { record("_CC_SHA384_Final"); return ccFinal(std.crypto.hash.sha2.Sha384, md, c); }
+fn shim_CC_SHA384_Init(c: *anyopaque) callconv(.c) c_int {
+    record("_CC_SHA384_Init");
+    return ccInit(std.crypto.hash.sha2.Sha384, c);
+}
+fn shim_CC_SHA384_Update(c: *anyopaque, d: ?*const anyopaque, n: u32) callconv(.c) c_int {
+    record("_CC_SHA384_Update");
+    return ccUpdate(std.crypto.hash.sha2.Sha384, c, d, n);
+}
+fn shim_CC_SHA384_Final(md: [*]u8, c: *anyopaque) callconv(.c) c_int {
+    record("_CC_SHA384_Final");
+    return ccFinal(std.crypto.hash.sha2.Sha384, md, c);
+}
 
-fn shim_CC_SHA512_Init(c: *anyopaque) callconv(.c) c_int { record("_CC_SHA512_Init"); return ccInit(std.crypto.hash.sha2.Sha512, c); }
-fn shim_CC_SHA512_Update(c: *anyopaque, d: ?*const anyopaque, n: u32) callconv(.c) c_int { record("_CC_SHA512_Update"); return ccUpdate(std.crypto.hash.sha2.Sha512, c, d, n); }
-fn shim_CC_SHA512_Final(md: [*]u8, c: *anyopaque) callconv(.c) c_int { record("_CC_SHA512_Final"); return ccFinal(std.crypto.hash.sha2.Sha512, md, c); }
+fn shim_CC_SHA512_Init(c: *anyopaque) callconv(.c) c_int {
+    record("_CC_SHA512_Init");
+    return ccInit(std.crypto.hash.sha2.Sha512, c);
+}
+fn shim_CC_SHA512_Update(c: *anyopaque, d: ?*const anyopaque, n: u32) callconv(.c) c_int {
+    record("_CC_SHA512_Update");
+    return ccUpdate(std.crypto.hash.sha2.Sha512, c, d, n);
+}
+fn shim_CC_SHA512_Final(md: [*]u8, c: *anyopaque) callconv(.c) c_int {
+    record("_CC_SHA512_Final");
+    return ccFinal(std.crypto.hash.sha2.Sha512, md, c);
+}
+
+// ---- ninja / sevenzip / cmake breadth: CommonCrypto MAC, PBKDF2, CCCryptor ----
+//
+// CCHmacContext is opaque, so like the digest shims the Zig state is parked in
+// the first eight bytes of the guest context and freed in CCHmacFinal.
+// kCCHmacAlgSHA1=0, MD5=1, SHA256=2, SHA384=3, SHA512=4 (Darwin numbering).
+// CCCryptor (symmetric ciphers) has no implementation yet: it binds so loads
+// succeed, returns kCCUnimplemented if called, and leaves a trace under
+// WINS_MACHO_SHIM_LOG so any real use imposes itself.
+
+const HmacAny = union(enum) {
+    md5: std.crypto.auth.hmac.HmacMd5,
+    sha1: std.crypto.auth.hmac.HmacSha1,
+    sha256: std.crypto.auth.hmac.sha2.HmacSha256,
+    sha384: std.crypto.auth.hmac.sha2.HmacSha384,
+    sha512: std.crypto.auth.hmac.sha2.HmacSha512,
+};
+
+fn hmacGuestSlot(ctx: ?*anyopaque) ?*?*anyopaque {
+    const c = ctx orelse return null;
+    return @ptrCast(@alignCast(c));
+}
+
+fn hmacBytes(data: ?*const anyopaque, len: usize) []const u8 {
+    if (len == 0 or data == null) return &.{};
+    const bytes: [*]const u8 = @ptrCast(data.?);
+    return bytes[0..len];
+}
+
+fn shim_CCHmacInit(ctx: ?*anyopaque, algorithm: u32, key: ?*const anyopaque, key_length: usize) callconv(.c) void {
+    record("_CCHmacInit");
+    const k = hmacBytes(key, key_length);
+    const st = std.heap.c_allocator.create(HmacAny) catch return;
+    st.* = switch (algorithm) {
+        0 => .{ .sha1 = std.crypto.auth.hmac.HmacSha1.init(k) },
+        1 => .{ .md5 = std.crypto.auth.hmac.HmacMd5.init(k) },
+        2 => .{ .sha256 = std.crypto.auth.hmac.sha2.HmacSha256.init(k) },
+        3 => .{ .sha384 = std.crypto.auth.hmac.sha2.HmacSha384.init(k) },
+        4 => .{ .sha512 = std.crypto.auth.hmac.sha2.HmacSha512.init(k) },
+        else => {
+            std.heap.c_allocator.destroy(st);
+            return;
+        },
+    };
+    const slot = hmacGuestSlot(ctx) orelse {
+        std.heap.c_allocator.destroy(st);
+        return;
+    };
+    slot.* = st;
+}
+
+fn shim_CCHmacUpdate(ctx: ?*anyopaque, data: ?*const anyopaque, len: usize) callconv(.c) void {
+    record("_CCHmacUpdate");
+    const slot = hmacGuestSlot(ctx) orelse return;
+    const st: *HmacAny = @ptrCast(@alignCast(slot.* orelse return));
+    const bytes = hmacBytes(data, len);
+    switch (st.*) {
+        .md5 => |*h| h.update(bytes),
+        .sha1 => |*h| h.update(bytes),
+        .sha256 => |*h| h.update(bytes),
+        .sha384 => |*h| h.update(bytes),
+        .sha512 => |*h| h.update(bytes),
+    }
+}
+
+fn shim_CCHmacFinal(ctx: ?*anyopaque, mac_out: ?[*]u8) callconv(.c) void {
+    record("_CCHmacFinal");
+    const slot = hmacGuestSlot(ctx) orelse return;
+    const st: *HmacAny = @ptrCast(@alignCast(slot.* orelse return));
+    const out = mac_out orelse {
+        std.heap.c_allocator.destroy(st);
+        slot.* = null;
+        return;
+    };
+    switch (st.*) {
+        .md5 => |*h| h.final(out[0..16]),
+        .sha1 => |*h| h.final(out[0..20]),
+        .sha256 => |*h| h.final(out[0..32]),
+        .sha384 => |*h| h.final(out[0..48]),
+        .sha512 => |*h| h.final(out[0..64]),
+    }
+    std.heap.c_allocator.destroy(st);
+    slot.* = null;
+}
+
+// CCKeyDerivationPBKDF: kCCPBKDF2 (2) with kCCPRFHmacAlgSHA1=1/SHA256=2/SHA512=3.
+fn shim_CCKeyDerivationPBKDF(algorithm: u32, password: ?[*]const u8, password_len: usize, salt: ?[*]const u8, salt_len: usize, prf: u32, rounds: u32, derived_key: ?[*]u8, derived_len: usize) callconv(.c) c_int {
+    record("_CCKeyDerivationPBKDF");
+    if (algorithm != 2 or rounds == 0 or derived_len == 0) return -4300; // kCCParamError
+    const pw = password orelse return -4300;
+    const na = salt orelse return -4300;
+    const dk = derived_key orelse return -4300;
+    const P = pw[0..password_len];
+    const S = na[0..salt_len];
+    const D = dk[0..derived_len];
+    switch (prf) {
+        1 => std.crypto.pwhash.pbkdf2(D, P, S, rounds, std.crypto.auth.hmac.HmacSha1) catch return -4300,
+        2 => std.crypto.pwhash.pbkdf2(D, P, S, rounds, std.crypto.auth.hmac.sha2.HmacSha256) catch return -4300,
+        3 => std.crypto.pwhash.pbkdf2(D, P, S, rounds, std.crypto.auth.hmac.sha2.HmacSha512) catch return -4300,
+        else => return -4300,
+    }
+    return 0; // kCCSuccess
+}
+
+fn shim_CCCryptorCreateWithMode(_: u32, _: u32, _: u32, _: u32, _: ?*const anyopaque, _: ?*const anyopaque, _: usize, _: ?*const anyopaque, _: usize, _: c_int, _: u32, cryptor_ref: ?*?*anyopaque) callconv(.c) c_int {
+    record("_CCCryptorCreateWithMode");
+    if (shim_log_enabled) std.debug.print("[cccryptor] CreateWithMode called: symmetric ciphers not implemented\n", .{});
+    if (cryptor_ref) |ref| ref.* = null;
+    return -4305; // kCCUnimplemented
+}
+
+fn shim_CCCryptorUpdate(_: ?*anyopaque, _: ?*const anyopaque, data_in_length: usize, _: ?*anyopaque, _: usize, data_out_moved: ?*usize) callconv(.c) c_int {
+    record("_CCCryptorUpdate");
+    if (shim_log_enabled) std.debug.print("[cccryptor] Update length={d} called: symmetric ciphers not implemented\n", .{data_in_length});
+    if (data_out_moved) |m| m.* = 0;
+    return -4305; // kCCUnimplemented
+}
+
+fn shim_CCCryptorReset(_: ?*anyopaque, _: ?*const anyopaque) callconv(.c) c_int {
+    record("_CCCryptorReset");
+    return -4305; // kCCUnimplemented
+}
+
+// ---- ninja / sevenzip / cmake breadth: libc surface ----
+//
+// pselect$1050 is libSystem's inode64 spelling of pselect. Darwin's sigset
+// (u32) is materialized into a glibc sigset on the stack; it also can only
+// name signals 1..31, which is what the bottles use anyway. The x86_64
+// timespec layouts match, so the timeout pointer goes through untouched.
+
+extern "c" fn pselect(nfds: c_int, readfds: ?*anyopaque, writefds: ?*anyopaque, exceptfds: ?*anyopaque, timeout: ?*const anyopaque, sigmask: ?*const anyopaque) c_int;
+extern "c" fn recvmsg(fd: c_int, msg: *anyopaque, flags: c_int) isize;
+extern "c" fn sendmsg(fd: c_int, msg: *const anyopaque, flags: c_int) isize;
+extern "c" fn wmemmove(dest: [*]u32, src: [*]const u32, n: usize) [*]u32;
+extern "c" fn lround(x: f64) c_long;
+extern "c" fn ctime_r(t: *const i64, buf: [*]u8) ?[*:0]u8;
+extern "c" fn fgetxattr(fd: c_int, name: [*:0]const u8, value: ?*anyopaque, size: usize) isize;
+extern "c" fn flistxattr(fd: c_int, list: ?[*]u8, size: usize) isize;
+extern "c" fn fremovexattr(fd: c_int, name: [*:0]const u8) c_int;
+extern "c" fn fstat(fd: c_int, buf: *anyopaque) c_int;
+
+fn shim_pselect_1050(nfds: c_int, readfds: ?*anyopaque, writefds: ?*anyopaque, exceptfds: ?*anyopaque, timeout: ?*const anyopaque, sigmask: ?*const u32) callconv(.c) c_int {
+    record("_pselect$1050");
+    var gset: [128]u8 = [_]u8{0} ** 128; // glibc sigset_t
+    const set_ptr: ?*const anyopaque = if (sigmask) |m| blk: {
+        const lset = darwinSigsetToLinux(m.*);
+        const bytes = std.mem.asBytes(&lset);
+        @memcpy(gset[0..bytes.len], bytes);
+        break :blk &gset;
+    } else null;
+    errno.begin();
+    const rc = pselect(nfds, readfds, writefds, exceptfds, timeout, set_ptr);
+    errno.note(rc);
+    return @intCast(rc);
+}
+
+// wchar_t is 4 bytes on Darwin exactly like on Linux.
+fn shim_wcsstr(haystack: [*:0]const u32, needle: [*:0]const u32) callconv(.c) ?[*:0]const u32 {
+    record("_wcsstr");
+    const h = std.mem.span(haystack);
+    const n = std.mem.span(needle);
+    if (n.len == 0) return haystack;
+    const idx = std.mem.indexOf(u32, h, n) orelse return null;
+    return haystack + idx;
+}
+
+const DarwinLldivT = extern struct {
+    quot: c_longlong,
+    rem: c_longlong,
+};
+
+fn shim_lldiv(numer: c_longlong, denom: c_longlong) callconv(.c) DarwinLldivT {
+    record("_lldiv");
+    return .{ .quot = @divTrunc(numer, denom), .rem = @rem(numer, denom) };
+}
+
+fn shim_ctime_r(t: *const i64, buf: [*]u8) callconv(.c) ?[*:0]u8 {
+    record("_ctime_r");
+    errno.begin();
+    const rc = ctime_r(t, buf);
+    errno.note(if (rc == null) @as(isize, -1) else 0);
+    return rc;
+}
+
+// mach_continuous_time reads like mach_absolute_time but includes host sleep.
+fn shim_mach_continuous_time() callconv(.c) u64 {
+    record("_mach_continuous_time");
+    var ts: std.c.timespec = undefined;
+    _ = clock_gettime(7, &ts); // Linux CLOCK_BOOTTIME
+    return @as(u64, @intCast(ts.sec)) * 1_000_000_000 + @as(u64, @intCast(ts.nsec));
+}
+
+fn shim_macho_arch_name_for_cpu_type(cputype: u32, cpusubtype: u32) callconv(.c) ?[*:0]const u8 {
+    record("_macho_arch_name_for_cpu_type");
+    _ = cpusubtype; // sub-type strings (arm64e & friends) not requested yet
+    return switch (cputype) {
+        0x01000007 => "x86_64", // CPU_TYPE_X86_64
+        7 => "i386", // CPU_TYPE_I386
+        0x0100000C => "arm64", // CPU_TYPE_ARM64
+        12 => "arm", // CPU_TYPE_ARM
+        else => null,
+    };
+}
+
+// fchflags sets BSD file flags (uchg, hidden, ...); ext4 has none of them.
+// Only the flags == 0 clear can honestly succeed.
+fn shim_fchflags(_: c_int, flags: u32) callconv(.c) c_int {
+    record("_fchflags");
+    errno.begin();
+    if (flags == 0) return 0;
+    __errno_location().* = 95; // Linux ENOTSUP
+    errno.store = 45; // Darwin ENOTSUP
+    return -1;
+}
+
+// Darwin's f*xattr carry position/options; ext4 has no per-value position, so
+// those arguments drop out on the way to the Linux calls.
+
+fn shim_fgetxattr(fd: c_int, name: [*:0]const u8, value: ?*anyopaque, size: usize, _: u32, _: c_int) callconv(.c) isize {
+    record("_fgetxattr");
+    errno.begin();
+    const rc = fgetxattr(fd, name, value, size);
+    errno.note(rc);
+    return rc;
+}
+
+fn shim_flistxattr(fd: c_int, list: ?[*]u8, size: usize, _: c_int) callconv(.c) isize {
+    record("_flistxattr");
+    errno.begin();
+    const rc = flistxattr(fd, list, size);
+    errno.note(rc);
+    return rc;
+}
+
+fn shim_fremovexattr(fd: c_int, name: [*:0]const u8, _: c_int) callconv(.c) c_int {
+    record("_fremovexattr");
+    errno.begin();
+    const rc = fremovexattr(fd, name);
+    errno.note(rc);
+    return @intCast(rc);
+}
+
+// copyfile(3): byte copy for COPYFILE_DATA, mode for COPYFILE_STAT, and a
+// Darwin errno value (not -1) on failure like the original.
+
+// Darwin <copyfile.h> flag values, verified against the macOS SDK copyfile.h
+// shipped with Zig 0.16 (lib/libc/include/any-darwin-any/copyfile.h).
+const COPYFILE_ACL: u32 = 1 << 0;
+const COPYFILE_STAT: u32 = 1 << 1;
+const COPYFILE_XATTR: u32 = 1 << 2;
+const COPYFILE_DATA: u32 = 1 << 3;
+const COPYFILE_RECURSIVE: u32 = 1 << 15;
+const COPYFILE_CHECK: u32 = 1 << 16;
+const COPYFILE_EXCL: u32 = 1 << 17;
+const COPYFILE_NOFOLLOW_SRC: u32 = 1 << 18;
+const COPYFILE_NOFOLLOW_DST: u32 = 1 << 19;
+const COPYFILE_MOVE: u32 = 1 << 20;
+const COPYFILE_UNLINK: u32 = 1 << 21;
+const COPYFILE_PACK: u32 = 1 << 22;
+const COPYFILE_UNPACK: u32 = 1 << 23;
+const COPYFILE_CLONE: u32 = 1 << 24;
+const COPYFILE_CLONE_FORCE: u32 = 1 << 25;
+
+// Linux FICLONE ioctl, _IOW(0x94, 9, int) on x86_64: clone the src fd into the
+// open dst fd on reflink-capable filesystems (btrfs/xfs). This is the closest
+// Linux analog of an APFS clone, and the same syscall KWsys' CloneFileContent
+// uses for its own Linux path.
+const FICLONE_IOCTL: c_ulong = 0x40049409;
+
+fn shim_copyfile(from: [*:0]const u8, to: [*:0]const u8, state: ?*anyopaque, raw_flags: u32) callconv(.c) c_int {
+    record("_copyfile");
+    _ = state;
+    if (shim_log_enabled) std.debug.print("[copyfile] {s} -> {s} flags=0x{x}\n", .{ from, to, raw_flags });
+    errno.begin();
+
+    // man copyfile(3): COPYFILE_CLONE (and CLONE_FORCE) are equivalent to
+    // EXCL|STAT|XATTR|DATA|NOFOLLOW_SRC with a best-effort clone that falls
+    // back to a regular copy. KWsys' CloneFileContent relies on this: it
+    // passes METADATA|UNLINK|CLONE without DATA (explicit DATA disables the
+    // clone path), so the call must still carry the file contents.
+    var flags = raw_flags;
+    const cloning = (flags & (COPYFILE_CLONE | COPYFILE_CLONE_FORCE)) != 0;
+    if (cloning) flags |= (COPYFILE_EXCL | COPYFILE_STAT | COPYFILE_XATTR | COPYFILE_DATA | COPYFILE_NOFOLLOW_SRC);
+
+    // RECURSIVE/CHECK/PACK/UNPACK are not emulated (no corpus hits); fail
+    // loudly with ENOTSUP so callers can take their own fallback path.
+    if ((flags & (COPYFILE_RECURSIVE | COPYFILE_CHECK | COPYFILE_PACK | COPYFILE_UNPACK)) != 0) {
+        __errno_location().* = 95; // Linux ENOTSUP
+        errno.note(-1);
+        return -1;
+    }
+
+    if ((flags & COPYFILE_UNLINK) != 0) _ = unlink(to);
+    if ((flags & COPYFILE_EXCL) != 0 and access(to, 0) == 0) { // F_OK
+        __errno_location().* = 17; // EEXIST
+        errno.note(-1);
+        return -1;
+    }
+
+    // Linux O_NOFOLLOW (0x20000) for COPYFILE_NOFOLLOW_SRC: symlink targets
+    // are not cloned/created here, so a symlink source fails with ELOOP.
+    const sfd = open(from, if ((flags & COPYFILE_NOFOLLOW_SRC) != 0) 0x20000 else 0);
+    if (sfd < 0) {
+        errno.note(-1);
+        return -1;
+    }
+    defer _ = close(sfd);
+
+    if ((flags & COPYFILE_DATA) != 0) {
+        const wfd = open(to, 577, @as(c_uint, 0o644)); // O_WRONLY|O_CREAT|O_TRUNC
+        if (wfd < 0) {
+            errno.note(-1);
+            return -1;
+        }
+        defer _ = close(wfd);
+        var cloned = false;
+        if (cloning) {
+            if (ioctl(wfd, FICLONE_IOCTL, @as(c_int, sfd)) == 0) {
+                cloned = true;
+                if (shim_log_enabled) std.debug.print("  [copyfile] ficlone ok\n", .{});
+            } else if (shim_log_enabled) {
+                std.debug.print("  [copyfile] ficlone failed -> byte copy fallback\n", .{});
+            }
+        }
+        if (!cloned) {
+            const chunk: usize = 1 << 16;
+            const mem = malloc(chunk) orelse {
+                __errno_location().* = 12; // ENOMEM
+                errno.note(-1);
+                return -1;
+            };
+            defer free(mem);
+            const b: [*]u8 = @ptrCast(mem);
+            while (true) {
+                const n = read(sfd, b, chunk);
+                if (n < 0) {
+                    errno.note(-1);
+                    return -1;
+                }
+                if (n == 0) break;
+                const total: usize = @intCast(n);
+                var off: usize = 0;
+                while (off < total) {
+                    const wrote = write(wfd, b + off, total - off);
+                    if (wrote < 0) {
+                        errno.note(-1);
+                        return -1;
+                    }
+                    off += @intCast(wrote);
+                }
+            }
+        }
+        return copyfileMetaPhase(flags, sfd, wfd, cloned, from);
+    }
+
+    // Metadata-only copyfile (no DATA) still creates the destination and
+    // applies the source mode, like real copyfile's STAT phase.
+    if ((flags & (COPYFILE_STAT | COPYFILE_ACL | COPYFILE_XATTR)) != 0) {
+        const wfd = open(to, 65, @as(c_uint, 0o666)); // O_WRONLY|O_CREAT, no truncate
+        if (wfd < 0) {
+            errno.note(-1);
+            return -1;
+        }
+        defer _ = close(wfd);
+        return copyfileMetaPhase(flags, sfd, wfd, false, from);
+    }
+
+    return 0;
+}
+
+fn copyfileMetaPhase(flags: u32, sfd: c_int, wfd: c_int, cloned: bool, from: [*:0]const u8) c_int {
+    // ACLs and xattrs are not carried over (documented in GAP_2026-12-02);
+    // real copyfile would copy them. The STAT phase maps to fstat+fchmod.
+    if ((flags & COPYFILE_STAT) != 0) {
+        var stbuf: [256]u8 = [_]u8{0} ** 256; // glibc struct stat (144 bytes) fits
+        if (fstat(sfd, &stbuf) == 0) {
+            const mode = std.mem.readInt(u32, stbuf[24..28], .little); // st_mode @24 on x86_64
+            // A successful clone does not copy setuid/setgid bits (man page).
+            const mask: u32 = if (cloned) 0o1777 else 0o7777;
+            _ = fchmod(wfd, @intCast(mode & mask));
+        }
+    }
+    if ((flags & COPYFILE_MOVE) != 0) _ = unlink(from);
+    return 0;
+}
+
+// ---- Darwin msghdr_x (cmake's bundled libcurl) over per-message recvmsg/sendmsg ----
+//
+// struct msghdr_x mirrors msghdr field order on x86_64 but keeps iovlen/
+// controllen int/socklen_t and appends msg_datalen. Each guest message is
+// unpacked into a Linux msghdr on the stack, and the in/out fields are copied
+// back afterwards.
+
+const GuestIovec = extern struct {
+    iov_base: ?*anyopaque,
+    iov_len: usize,
+};
+
+const GuestMsghdrX = extern struct {
+    msg_name: ?*anyopaque,
+    msg_namelen: u32,
+    _pad0: u32 = 0,
+    msg_iov: ?[*]GuestIovec,
+    msg_iovlen: c_int,
+    _pad1: u32 = 0,
+    msg_control: ?*anyopaque,
+    msg_controllen: u32,
+    msg_flags: c_int,
+    msg_datalen: usize,
+};
+
+const LinuxMsghdr = extern struct {
+    msg_name: ?*anyopaque,
+    msg_namelen: u32,
+    _pad0: u32 = 0,
+    msg_iov: ?[*]GuestIovec,
+    msg_iovlen: usize,
+    msg_control: ?*anyopaque,
+    msg_controllen: usize,
+    msg_flags: c_int,
+};
+
+fn shim_recvmsg_x(sockfd: c_int, msg: ?[*]GuestMsghdrX, count: c_uint, flags: c_int) callconv(.c) isize {
+    record("_recvmsg_x");
+    errno.begin();
+    const arr = msg orelse return 0;
+    var ret: isize = 0;
+    var i: usize = 0;
+    while (i < count) : (i += 1) {
+        const x: *GuestMsghdrX = &arr[i];
+        var h = LinuxMsghdr{
+            .msg_name = x.msg_name,
+            .msg_namelen = x.msg_namelen,
+            .msg_iov = x.msg_iov,
+            .msg_iovlen = if (x.msg_iovlen > 0) @intCast(x.msg_iovlen) else 0,
+            .msg_control = x.msg_control,
+            .msg_controllen = x.msg_controllen,
+            .msg_flags = 0,
+        };
+        const rc = recvmsg(sockfd, &h, flags);
+        if (rc < 0) {
+            if (ret > 0) return ret; // earlier messages made it out; error stays pending
+            errno.note(rc);
+            return rc;
+        }
+        x.msg_namelen = h.msg_namelen;
+        x.msg_controllen = @truncate(h.msg_controllen);
+        x.msg_flags = h.msg_flags;
+        x.msg_datalen = @intCast(rc);
+        ret += rc;
+        if (rc == 0) break;
+    }
+    return ret;
+}
+
+fn shim_sendmsg_x(sockfd: c_int, msg: ?[*]const GuestMsghdrX, count: c_uint, flags: c_int) callconv(.c) isize {
+    record("_sendmsg_x");
+    errno.begin();
+    const arr = msg orelse return 0;
+    var ret: isize = 0;
+    var i: usize = 0;
+    while (i < count) : (i += 1) {
+        const x: *const GuestMsghdrX = &arr[i];
+        const guest_iov = x.msg_iov orelse {
+            if (shim_log_enabled) std.debug.print("[sendmsg_x] message {d} without iov\n", .{i});
+            __errno_location().* = 22; // EINVAL
+            errno.store = 22;
+            if (ret > 0) return ret;
+            return -1;
+        };
+        var budget: usize = if (x.msg_datalen == 0) std.math.maxInt(usize) else x.msg_datalen;
+        const niov_max = if (x.msg_iovlen > 0) @as(usize, @intCast(x.msg_iovlen)) else 0;
+        var iov_buf: [64]GuestIovec = undefined;
+        var used: usize = 0;
+        while (used < niov_max) {
+            const want = guest_iov[used].iov_len;
+            const take = @min(want, budget);
+            iov_buf[used] = .{ .iov_base = guest_iov[used].iov_base, .iov_len = take };
+            budget -= take;
+            used += 1;
+            if (used >= iov_buf.len or budget == 0) break;
+        }
+        var h = LinuxMsghdr{
+            .msg_name = x.msg_name,
+            .msg_namelen = x.msg_namelen,
+            .msg_iov = &iov_buf,
+            .msg_iovlen = used,
+            .msg_control = x.msg_control,
+            .msg_controllen = x.msg_controllen,
+            .msg_flags = 0,
+        };
+        const rc = sendmsg(sockfd, &h, flags);
+        if (rc < 0) {
+            if (ret > 0) return ret;
+            errno.note(rc);
+            return rc;
+        }
+        ret += rc;
+        if (rc == 0) break;
+    }
+    return ret;
+}
+
+// ---- CoreFoundation URL/UUID/Bundle and LaunchServices (cmake) ----
+
+fn shim_CFURLCreateWithFileSystemPath(_: ?*anyopaque, path: ?*anyopaque, style: c_long, _: u8) callconv(.c) ?*anyopaque {
+    record("_CFURLCreateWithFileSystemPath");
+    if (style != 0) return null; // only kCFURLPOSIXPathStyle is implemented
+    var buf: [4096]u8 = undefined;
+    if (cf.stringGetCString(path, &buf, buf.len, 0x08000100) == 0) return null;
+    return cf.urlCreateWithPath(std.mem.sliceTo(&buf, 0));
+}
+
+fn shim_CFURLGetFileSystemRepresentation(url: ?*anyopaque, _: u8, buf: ?[*]u8, maxlen: c_long) callconv(.c) u8 {
+    record("_CFURLGetFileSystemRepresentation");
+    return if (cf.urlGetFileSystemRepresentation(url, buf, maxlen)) 1 else 0;
+}
+
+fn shim_CFUUIDCreate(_: ?*anyopaque) callconv(.c) ?*anyopaque {
+    record("_CFUUIDCreate");
+    return cf.uuidCreate();
+}
+
+fn shim_CFUUIDCreateString(_: ?*anyopaque, uuid: ?*anyopaque) callconv(.c) ?*anyopaque {
+    record("_CFUUIDCreateString");
+    return cf.uuidCreateString(uuid);
+}
+
+fn shim_CFBundleCreate(_: ?*anyopaque, url: ?*anyopaque) callconv(.c) ?*anyopaque {
+    record("_CFBundleCreate");
+    return cf.bundleCreate(url);
+}
+
+fn shim_CFBundleCopyExecutableURL(bundle: ?*anyopaque) callconv(.c) ?*anyopaque {
+    record("_CFBundleCopyExecutableURL");
+    return cf.bundleCopyExecutableURL(bundle);
+}
+
+fn shim_LSOpenCFURLRef(url: ?*anyopaque, out_app_url: ?*?*anyopaque) callconv(.c) c_int {
+    record("_LSOpenCFURLRef");
+    _ = url;
+    if (out_app_url) |o| o.* = null;
+    return -10810; // kLSUnknownErr: no launch services behind a Linux loader
+}
 
 // Darwin's locale-aware ctype entry points used by libc++; the locale object
 // is ignored and the loader's default table is used.
@@ -6111,10 +6875,22 @@ extern "c" fn nextafterf(x: f32, y: f32) f32;
 extern "c" fn nextafterl(x: c_longdouble, y: c_longdouble) c_longdouble;
 extern "c" fn powf(x: f32, y: f32) f32;
 
-fn shim_nextafter(x: f64, y: f64) callconv(.c) f64 { record("_nextafter"); return nextafter(x, y); }
-fn shim_nextafterf(x: f32, y: f32) callconv(.c) f32 { record("_nextafterf"); return nextafterf(x, y); }
-fn shim_nextafterl(x: c_longdouble, y: c_longdouble) callconv(.c) c_longdouble { record("_nextafterl"); return nextafterl(x, y); }
-fn shim_powf(x: f32, y: f32) callconv(.c) f32 { record("_powf"); return powf(x, y); }
+fn shim_nextafter(x: f64, y: f64) callconv(.c) f64 {
+    record("_nextafter");
+    return nextafter(x, y);
+}
+fn shim_nextafterf(x: f32, y: f32) callconv(.c) f32 {
+    record("_nextafterf");
+    return nextafterf(x, y);
+}
+fn shim_nextafterl(x: c_longdouble, y: c_longdouble) callconv(.c) c_longdouble {
+    record("_nextafterl");
+    return nextafterl(x, y);
+}
+fn shim_powf(x: f32, y: f32) callconv(.c) f32 {
+    record("_powf");
+    return powf(x, y);
+}
 
 // QoS classes are a Darwin scheduling hint; Linux has no equivalent.
 fn shim_pthread_set_qos_class_self_np() callconv(.c) c_int {
@@ -6191,13 +6967,89 @@ fn shim_vm_deallocate() callconv(.c) c_int {
     record("_vm_deallocate");
     return 0; // KERN_SUCCESS
 }
-fn shim_host_statistics() callconv(.c) c_int {
+// Linux sysinfo (x86_64), enough for host_statistics(HOST_VM_INFO).
+const LinuxSysinfo = extern struct {
+    uptime: c_long,
+    loads: [3]c_ulong,
+    totalram: c_ulong,
+    freeram: c_ulong,
+    sharedram: c_ulong,
+    bufferram: c_ulong,
+    totalswap: c_ulong,
+    freeswap: c_ulong,
+    procs: c_ushort,
+    pad: c_ushort,
+    totalhigh: c_ulong,
+    freehigh: c_ulong,
+    mem_unit: c_uint,
+    _f: [20 - 2 * @sizeOf(c_long) - @sizeOf(c_int)]u8,
+};
+extern "c" fn sysinfo(info: *LinuxSysinfo) c_int;
+
+fn shim_host_statistics(host: u32, flavor: c_int, info: ?*anyopaque, count: ?*u32) callconv(.c) c_int {
     record("_host_statistics");
-    return 5;
+    _ = host;
+    if (flavor != 2) return 4; // KERN_INVALID_ARGUMENT (HOST_VM_INFO only)
+    const out = info orelse return 4;
+    var si: LinuxSysinfo = undefined;
+    if (sysinfo(&si) != 0) return 5;
+    const unit: u64 = if (si.mem_unit == 0) 1 else @intCast(si.mem_unit);
+    const psize: u64 = blk: {
+        const ps = sysconf(30); // _SC_PAGESIZE
+        break :blk if (ps > 0) @intCast(ps) else 4096;
+    };
+    const total_bytes = @as(u64, @intCast(si.totalram)) * unit;
+    const free_bytes = @as(u64, @intCast(si.freeram)) * unit;
+    const total_pages = total_bytes / psize;
+    const free_pages = free_bytes / psize;
+    // vm_statistics_data_t: 15 natural_t fields.
+    const f: [*]u32 = @ptrCast(@alignCast(out));
+    f[0] = @truncate(free_pages); // free_count
+    f[1] = @truncate(total_pages - free_pages); // active_count (rough)
+    var i: usize = 2;
+    while (i < 15) : (i += 1) f[i] = 0;
+    if (count) |c| c.* = 15;
+    return 0; // KERN_SUCCESS
 }
-fn shim_task_info() callconv(.c) c_int {
+// task_info(TASK_BASIC_INFO) from /proc/self/statm, for process.memoryUsage().
+// The Darwin SDK packs task_basic_info_64 to 4 bytes: suspend_count at 0,
+// then the two 64-bit sizes at 4 and 12 (unaligned), times at 20/28, policy
+// at 36; sizeof == 40 and TASK_BASIC_INFO_64_COUNT == 10.
+fn readStatm() struct { size: u64, resident: u64 } {
+    var buf: [128]u8 = undefined;
+    const fd = open("/proc/self/statm", 0);
+    if (fd < 0) return .{ .size = 0, .resident = 0 };
+    const n = read(fd, &buf, buf.len - 1);
+    _ = close(fd);
+    if (n <= 0) return .{ .size = 0, .resident = 0 };
+    var it = std.mem.tokenizeScalar(u8, buf[0..@intCast(n)], ' ');
+    const size = std.fmt.parseInt(u64, it.next() orelse "0", 10) catch 0;
+    const res = std.fmt.parseInt(u64, it.next() orelse "0", 10) catch 0;
+    return .{ .size = size, .resident = res };
+}
+
+fn shim_task_info(task: u32, flavor: c_int, info: ?*anyopaque, count: ?*u32) callconv(.c) c_int {
     record("_task_info");
-    return 5;
+    _ = task;
+    if (flavor != 5) return 4; // KERN_INVALID_ARGUMENT (TASK_BASIC_INFO_64)
+    const out = info orelse return 4;
+    const st = readStatm();
+    if (shim_log_enabled) std.debug.print("[task_info] statm size={d} resident={d}\n", .{ st.size, st.resident });
+    const ps: u64 = blk: {
+        const v = sysconf(30);
+        break :blk if (v > 0) @intCast(v) else 4096;
+    };
+    const b: [*]u8 = @ptrCast(out);
+    std.mem.writeInt(i32, b[0..4], 0, .little); // suspend_count
+    std.mem.writeInt(u64, b[4..12], st.size * ps, .little); // virtual_size
+    std.mem.writeInt(u64, b[12..20], st.resident * ps, .little); // resident_size
+    std.mem.writeInt(i32, b[20..24], 0, .little); // user_time.seconds
+    std.mem.writeInt(i32, b[24..28], 0, .little); // user_time.microseconds
+    std.mem.writeInt(i32, b[28..32], 0, .little); // system_time.seconds
+    std.mem.writeInt(i32, b[32..36], 0, .little); // system_time.microseconds
+    std.mem.writeInt(i32, b[36..40], 0, .little); // policy
+    if (count) |c| c.* = 10; // TASK_BASIC_INFO_64_COUNT
+    return 0; // KERN_SUCCESS
 }
 
 fn shim_sscanf_l(str: [*:0]const u8, _: ?*anyopaque, fmt: [*:0]const u8, ...) callconv(.c) c_int {
@@ -6355,35 +7207,122 @@ extern "c" fn truncf(x: f32) f32;
 extern "c" var timezone: c_long;
 extern "c" var tzname: [2]?[*:0]u8;
 
-fn shim_expf(x: f32) callconv(.c) f32 { record("_expf"); return expf(x); }
-fn shim_exp2f(x: f32) callconv(.c) f32 { record("_exp2f"); return exp2f(x); }
-fn shim_logf(x: f32) callconv(.c) f32 { record("_logf"); return logf(x); }
-fn shim_log2f(x: f32) callconv(.c) f32 { record("_log2f"); return log2f(x); }
-fn shim_log10f(x: f32) callconv(.c) f32 { record("_log10f"); return log10f(x); }
-fn shim_log1pf(x: f32) callconv(.c) f32 { record("_log1pf"); return log1pf(x); }
-fn shim_expm1f(x: f32) callconv(.c) f32 { record("_expm1f"); return expm1f(x); }
-fn shim_sinf(x: f32) callconv(.c) f32 { record("_sinf"); return sinf(x); }
-fn shim_cosf(x: f32) callconv(.c) f32 { record("_cosf"); return cosf(x); }
-fn shim_tanf(x: f32) callconv(.c) f32 { record("_tanf"); return tanf(x); }
-fn shim_asinf(x: f32) callconv(.c) f32 { record("_asinf"); return asinf(x); }
-fn shim_acosf(x: f32) callconv(.c) f32 { record("_acosf"); return acosf(x); }
-fn shim_atanf(x: f32) callconv(.c) f32 { record("_atanf"); return atanf(x); }
-fn shim_atan2f(y: f32, x: f32) callconv(.c) f32 { record("_atan2f"); return atan2f(y, x); }
-fn shim_sinhf(x: f32) callconv(.c) f32 { record("_sinhf"); return sinhf(x); }
-fn shim_coshf(x: f32) callconv(.c) f32 { record("_coshf"); return coshf(x); }
-fn shim_tanhf(x: f32) callconv(.c) f32 { record("_tanhf"); return tanhf(x); }
-fn shim_cbrtf(x: f32) callconv(.c) f32 { record("_cbrtf"); return cbrtf(x); }
-fn shim_hypotf(x: f32, y: f32) callconv(.c) f32 { record("_hypotf"); return hypotf(x, y); }
-fn shim_sqrtf(x: f32) callconv(.c) f32 { record("_sqrtf"); return sqrtf(x); }
-fn shim_ceilf(x: f32) callconv(.c) f32 { record("_ceilf"); return ceilf(x); }
-fn shim_floorf(x: f32) callconv(.c) f32 { record("_floorf"); return floorf(x); }
-fn shim_fabsf(x: f32) callconv(.c) f32 { record("_fabsf"); return fabsf(x); }
-fn shim_fmodf(x: f32, y: f32) callconv(.c) f32 { record("_fmodf"); return fmodf(x, y); }
-fn shim_ldexpf(x: f32, e: c_int) callconv(.c) f32 { record("_ldexpf"); return ldexpf(x, e); }
-fn shim_frexpf(x: f32, e: *c_int) callconv(.c) f32 { record("_frexpf"); return frexpf(x, e); }
-fn shim_rintf(x: f32) callconv(.c) f32 { record("_rintf"); return rintf(x); }
-fn shim_roundf(x: f32) callconv(.c) f32 { record("_roundf"); return roundf(x); }
-fn shim_truncf(x: f32) callconv(.c) f32 { record("_truncf"); return truncf(x); }
+fn shim_expf(x: f32) callconv(.c) f32 {
+    record("_expf");
+    return expf(x);
+}
+fn shim_exp2f(x: f32) callconv(.c) f32 {
+    record("_exp2f");
+    return exp2f(x);
+}
+fn shim_logf(x: f32) callconv(.c) f32 {
+    record("_logf");
+    return logf(x);
+}
+fn shim_log2f(x: f32) callconv(.c) f32 {
+    record("_log2f");
+    return log2f(x);
+}
+fn shim_log10f(x: f32) callconv(.c) f32 {
+    record("_log10f");
+    return log10f(x);
+}
+fn shim_log1pf(x: f32) callconv(.c) f32 {
+    record("_log1pf");
+    return log1pf(x);
+}
+fn shim_expm1f(x: f32) callconv(.c) f32 {
+    record("_expm1f");
+    return expm1f(x);
+}
+fn shim_sinf(x: f32) callconv(.c) f32 {
+    record("_sinf");
+    return sinf(x);
+}
+fn shim_cosf(x: f32) callconv(.c) f32 {
+    record("_cosf");
+    return cosf(x);
+}
+fn shim_tanf(x: f32) callconv(.c) f32 {
+    record("_tanf");
+    return tanf(x);
+}
+fn shim_asinf(x: f32) callconv(.c) f32 {
+    record("_asinf");
+    return asinf(x);
+}
+fn shim_acosf(x: f32) callconv(.c) f32 {
+    record("_acosf");
+    return acosf(x);
+}
+fn shim_atanf(x: f32) callconv(.c) f32 {
+    record("_atanf");
+    return atanf(x);
+}
+fn shim_atan2f(y: f32, x: f32) callconv(.c) f32 {
+    record("_atan2f");
+    return atan2f(y, x);
+}
+fn shim_sinhf(x: f32) callconv(.c) f32 {
+    record("_sinhf");
+    return sinhf(x);
+}
+fn shim_coshf(x: f32) callconv(.c) f32 {
+    record("_coshf");
+    return coshf(x);
+}
+fn shim_tanhf(x: f32) callconv(.c) f32 {
+    record("_tanhf");
+    return tanhf(x);
+}
+fn shim_cbrtf(x: f32) callconv(.c) f32 {
+    record("_cbrtf");
+    return cbrtf(x);
+}
+fn shim_hypotf(x: f32, y: f32) callconv(.c) f32 {
+    record("_hypotf");
+    return hypotf(x, y);
+}
+fn shim_sqrtf(x: f32) callconv(.c) f32 {
+    record("_sqrtf");
+    return sqrtf(x);
+}
+fn shim_ceilf(x: f32) callconv(.c) f32 {
+    record("_ceilf");
+    return ceilf(x);
+}
+fn shim_floorf(x: f32) callconv(.c) f32 {
+    record("_floorf");
+    return floorf(x);
+}
+fn shim_fabsf(x: f32) callconv(.c) f32 {
+    record("_fabsf");
+    return fabsf(x);
+}
+fn shim_fmodf(x: f32, y: f32) callconv(.c) f32 {
+    record("_fmodf");
+    return fmodf(x, y);
+}
+fn shim_ldexpf(x: f32, e: c_int) callconv(.c) f32 {
+    record("_ldexpf");
+    return ldexpf(x, e);
+}
+fn shim_frexpf(x: f32, e: *c_int) callconv(.c) f32 {
+    record("_frexpf");
+    return frexpf(x, e);
+}
+fn shim_rintf(x: f32) callconv(.c) f32 {
+    record("_rintf");
+    return rintf(x);
+}
+fn shim_roundf(x: f32) callconv(.c) f32 {
+    record("_roundf");
+    return roundf(x);
+}
+fn shim_truncf(x: f32) callconv(.c) f32 {
+    record("_truncf");
+    return truncf(x);
+}
 fn shim_realpath(path: [*:0]const u8, resolved: ?[*]u8) callconv(.c) ?[*]u8 {
     record("_realpath");
     const rc = realpath(rewriteBrewPath(path), resolved);
@@ -6565,7 +7504,6 @@ fn shim_wcsnrtombs_l(dst: ?[*]u8, src: ?*?[*]const u32, nwc: usize, len: usize, 
     return wcsnrtombs(dst, src, nwc, len, ps);
 }
 
-
 fn shim_mbsrtowcs_l(dst: ?[*]u32, src: *?[*]const u8, len: usize, ps: ?*anyopaque, _: ?*anyopaque) callconv(.c) usize {
     record("_mbsrtowcs_l");
     return mbsrtowcs(dst, src, len, ps);
@@ -6574,7 +7512,6 @@ fn shim_wcsrtombs_l(dst: ?[*]u8, src: *?[*:0]const c_int, len: usize, ps: ?*anyo
     record("_wcsrtombs_l");
     return wcsrtombs(dst, src, len, ps);
 }
-
 
 fn shim_mbtowc_l(pwc: ?*c_int, str: ?[*]const u8, n: usize, _: ?*anyopaque) callconv(.c) c_int {
     record("_mbtowc_l");
@@ -6611,12 +7548,30 @@ extern "c" fn wcstoll(str: [*:0]const c_int, endptr: ?*?[*]c_int, base: c_int) c
 extern "c" fn wcstoul(str: [*:0]const c_int, endptr: ?*?[*]c_int, base: c_int) c_ulong;
 extern "c" fn wcstoull(str: [*:0]const c_int, endptr: ?*?[*]c_int, base: c_int) c_ulonglong;
 
-fn shim_wcstod(str: [*:0]const c_int, e: ?*?[*]c_int) callconv(.c) f64 { record("_wcstod"); return wcstod(str, e); }
-fn shim_wcstof(str: [*:0]const c_int, e: ?*?[*]c_int) callconv(.c) f32 { record("_wcstof"); return wcstof(str, e); }
-fn shim_wcstold(str: [*:0]const c_int, e: ?*?[*]c_int) callconv(.c) c_longdouble { record("_wcstold"); return wcstold(str, e); }
-fn shim_wcstoll(str: [*:0]const c_int, e: ?*?[*]c_int, b: c_int) callconv(.c) c_longlong { record("_wcstoll"); return wcstoll(str, e, b); }
-fn shim_wcstoul(str: [*:0]const c_int, e: ?*?[*]c_int, b: c_int) callconv(.c) c_ulong { record("_wcstoul"); return wcstoul(str, e, b); }
-fn shim_wcstoull(str: [*:0]const c_int, e: ?*?[*]c_int, b: c_int) callconv(.c) c_ulonglong { record("_wcstoull"); return wcstoull(str, e, b); }
+fn shim_wcstod(str: [*:0]const c_int, e: ?*?[*]c_int) callconv(.c) f64 {
+    record("_wcstod");
+    return wcstod(str, e);
+}
+fn shim_wcstof(str: [*:0]const c_int, e: ?*?[*]c_int) callconv(.c) f32 {
+    record("_wcstof");
+    return wcstof(str, e);
+}
+fn shim_wcstold(str: [*:0]const c_int, e: ?*?[*]c_int) callconv(.c) c_longdouble {
+    record("_wcstold");
+    return wcstold(str, e);
+}
+fn shim_wcstoll(str: [*:0]const c_int, e: ?*?[*]c_int, b: c_int) callconv(.c) c_longlong {
+    record("_wcstoll");
+    return wcstoll(str, e, b);
+}
+fn shim_wcstoul(str: [*:0]const c_int, e: ?*?[*]c_int, b: c_int) callconv(.c) c_ulong {
+    record("_wcstoul");
+    return wcstoul(str, e, b);
+}
+fn shim_wcstoull(str: [*:0]const c_int, e: ?*?[*]c_int, b: c_int) callconv(.c) c_ulonglong {
+    record("_wcstoull");
+    return wcstoull(str, e, b);
+}
 
 // Darwin's ulock is a futex: FUTEX_WAIT/FUTEX_WAKE map directly.
 fn shim_ulock_wait(op: u32, addr: ?*anyopaque, value: u64, timeout_us: u32) callconv(.c) c_int {
@@ -7865,10 +8820,10 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_kSecMatchPolicy", .linux_equiv = "data:sec-dummy", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&sec_dummy_match_policy) },
         .{ .darwin_symbol = "_kSecReturnRef", .linux_equiv = "data:sec-dummy", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&sec_dummy_return_ref) },
         .{ .darwin_symbol = "_SecCertificateCopyCommonName", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
-                .{ .darwin_symbol = "_SecCertificateCopyData", .linux_equiv = "security:cert_copy_data", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_SecCertificateCopyData) },
+        .{ .darwin_symbol = "_SecCertificateCopyData", .linux_equiv = "security:cert_copy_data", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_SecCertificateCopyData) },
         .{ .darwin_symbol = "_SecCertificateCopyLongDescription", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
-                .{ .darwin_symbol = "_SecCertificateCreateWithData", .linux_equiv = "security:cert_create(openssl)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_SecCertificateCreateWithData) },
-                .{ .darwin_symbol = "_SecCertificateGetTypeID", .linux_equiv = "security:cert_typeid", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_SecCertificateGetTypeID) },
+        .{ .darwin_symbol = "_SecCertificateCreateWithData", .linux_equiv = "security:cert_create(openssl)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_SecCertificateCreateWithData) },
+        .{ .darwin_symbol = "_SecCertificateGetTypeID", .linux_equiv = "security:cert_typeid", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_SecCertificateGetTypeID) },
         .{ .darwin_symbol = "_SecIdentityCopyCertificate", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
         .{ .darwin_symbol = "_SecIdentityCreateWithCertificate", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
         .{ .darwin_symbol = "_SecItemCopyMatching", .linux_equiv = "stub:errSecItemNotFound", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_notfound) },
@@ -7877,12 +8832,12 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_SecItemUpdate", .linux_equiv = "stub:errSecItemNotFound", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_notfound) },
         .{ .darwin_symbol = "_SecItemDelete", .linux_equiv = "stub:errSecItemNotFound", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_notfound) },
         .{ .darwin_symbol = "_SecKeyCopyExternalRepresentation", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_null) },
-                .{ .darwin_symbol = "_SecPolicyCreateSSL", .linux_equiv = "security:policy_ssl", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_SecPolicyCreateSSL) },
+        .{ .darwin_symbol = "_SecPolicyCreateSSL", .linux_equiv = "security:policy_ssl", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_SecPolicyCreateSSL) },
         .{ .darwin_symbol = "_SecTrustCopyPublicKey", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_null) },
         .{ .darwin_symbol = "_SecTrustEvaluate", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
-                .{ .darwin_symbol = "_SecTrustGetCertificateAtIndex", .linux_equiv = "security:trust_cert_at", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_SecTrustGetCertificateAtIndex) },
-                .{ .darwin_symbol = "_SecTrustGetCertificateCount", .linux_equiv = "security:trust_cert_count", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_SecTrustGetCertificateCount) },
-                .{ .darwin_symbol = "_SecTrustCopyCertificateChain", .linux_equiv = "security:trust_cert_chain", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_SecTrustCopyCertificateChain) },
+        .{ .darwin_symbol = "_SecTrustGetCertificateAtIndex", .linux_equiv = "security:trust_cert_at", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_SecTrustGetCertificateAtIndex) },
+        .{ .darwin_symbol = "_SecTrustGetCertificateCount", .linux_equiv = "security:trust_cert_count", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_SecTrustGetCertificateCount) },
+        .{ .darwin_symbol = "_SecTrustCopyCertificateChain", .linux_equiv = "security:trust_cert_chain", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_SecTrustCopyCertificateChain) },
         .{ .darwin_symbol = "_SecTrustSetAnchorCertificates", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
         .{ .darwin_symbol = "_SecTrustSetAnchorCertificatesOnly", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
         .{ .darwin_symbol = "_SecCertificateCopyNormalizedIssuerContent", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_null) },
@@ -7890,9 +8845,9 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_SecCertificateCopyShortDescription", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_null) },
         .{ .darwin_symbol = "_SecItemExport", .linux_equiv = "stub:fail", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_fail) },
         .{ .darwin_symbol = "_SecPolicyCopyProperties", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_null) },
-                .{ .darwin_symbol = "_SecTrustCreateWithCertificates", .linux_equiv = "security:trust_create", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_SecTrustCreateWithCertificates) },
-                .{ .darwin_symbol = "_SecTrustEvaluateWithError", .linux_equiv = "security:trust_evaluate(openssl)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_SecTrustEvaluateWithError) },
-                .{ .darwin_symbol = "_SecTrustSetVerifyDate", .linux_equiv = "security:trust_verify_date", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_SecTrustSetVerifyDate) },
+        .{ .darwin_symbol = "_SecTrustCreateWithCertificates", .linux_equiv = "security:trust_create", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_SecTrustCreateWithCertificates) },
+        .{ .darwin_symbol = "_SecTrustEvaluateWithError", .linux_equiv = "security:trust_evaluate(openssl)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_SecTrustEvaluateWithError) },
+        .{ .darwin_symbol = "_SecTrustSetVerifyDate", .linux_equiv = "security:trust_verify_date", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_SecTrustSetVerifyDate) },
         .{ .darwin_symbol = "_SecTrustSettingsCopyCertificates", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_null) },
         .{ .darwin_symbol = "_SecTrustSettingsCopyTrustSettings", .linux_equiv = "stub:null", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_security_null) },
         .{ .darwin_symbol = "_kSecPolicyAppleSSL", .linux_equiv = "data:sec-dummy", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&sec_dummy_policy_apple_ssl) },
@@ -8229,8 +9184,8 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_posix_spawn_file_actions_addinherit_np", .linux_equiv = "stub:0", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_posix_spawn_file_actions_addinherit_np) },
         .{ .darwin_symbol = "_vm_deallocate", .linux_equiv = "stub:KERN_SUCCESS", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_vm_deallocate) },
         .{ .darwin_symbol = "_host_processor_info", .linux_equiv = "reimplemented:sysconf ncpu", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_host_processor_info) },
-        .{ .darwin_symbol = "_host_statistics", .linux_equiv = "stub:KERN_FAILURE", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_host_statistics) },
-        .{ .darwin_symbol = "_task_info", .linux_equiv = "stub:KERN_FAILURE", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_task_info) },
+        .{ .darwin_symbol = "_host_statistics", .linux_equiv = "reimplemented:sysinfo", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_host_statistics) },
+        .{ .darwin_symbol = "_task_info", .linux_equiv = "reimplemented:/proc/self/statm", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_task_info) },
         .{ .darwin_symbol = "_sscanf_l", .linux_equiv = "libc:vsscanf", .status = .THIN_SHIM, .address = @intFromPtr(&shim_sscanf_l) },
         .{ .darwin_symbol = "_semaphore_create", .linux_equiv = "reimplemented:posix sem", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_semaphore_create) },
         .{ .darwin_symbol = "_semaphore_destroy", .linux_equiv = "reimplemented:posix sem", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_semaphore_destroy) },
@@ -8593,6 +9548,36 @@ pub fn lookup(symbol: []const u8) ?ShimEntry {
         .{ .darwin_symbol = "_rl_attempted_completion_function", .linux_equiv = "data:readline", .status = .REIMPLEMENTED, .address = @intFromPtr(&rl_attempted_completion_function) },
         .{ .darwin_symbol = "_rl_attempted_completion_over", .linux_equiv = "data:readline", .status = .REIMPLEMENTED, .address = @intFromPtr(&rl_attempted_completion_over) },
         .{ .darwin_symbol = "_rl_completion_matches", .linux_equiv = "reimplemented:readline_completion", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_rl_completion_matches) },
+        .{ .darwin_symbol = "_pselect$1050", .linux_equiv = "libc:pselect(sigset widened)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_pselect_1050) },
+        .{ .darwin_symbol = "_wcsstr", .linux_equiv = "reimplemented:wcsstr(u32)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_wcsstr) },
+        .{ .darwin_symbol = "_wmemmove", .linux_equiv = "libc:wmemmove", .status = .NATIVE_MAPPING, .address = @intFromPtr(&wmemmove) },
+        .{ .darwin_symbol = "_lldiv", .linux_equiv = "reimplemented:div", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_lldiv) },
+        .{ .darwin_symbol = "_lround", .linux_equiv = "libm:lround", .status = .NATIVE_MAPPING, .address = @intFromPtr(&lround) },
+        .{ .darwin_symbol = "_ctime_r", .linux_equiv = "libc:ctime_r", .status = .THIN_SHIM, .address = @intFromPtr(&shim_ctime_r) },
+        .{ .darwin_symbol = "_mach_continuous_time", .linux_equiv = "clock_gettime:CLOCK_BOOTTIME", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_mach_continuous_time) },
+        .{ .darwin_symbol = "_macho_arch_name_for_cpu_type", .linux_equiv = "reimplemented:arch-name-table", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_macho_arch_name_for_cpu_type) },
+        .{ .darwin_symbol = "_fchflags", .linux_equiv = "stub:enotsup(clear-only)", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_fchflags) },
+        .{ .darwin_symbol = "_fgetxattr", .linux_equiv = "libc:fgetxattr(position dropped)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_fgetxattr) },
+        .{ .darwin_symbol = "_flistxattr", .linux_equiv = "libc:flistxattr(options dropped)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_flistxattr) },
+        .{ .darwin_symbol = "_fremovexattr", .linux_equiv = "libc:fremovexattr(options dropped)", .status = .THIN_SHIM, .address = @intFromPtr(&shim_fremovexattr) },
+        .{ .darwin_symbol = "_acl_dup", .linux_equiv = "stub:acl_enotsup", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_acl_unsupported_ptr) },
+        .{ .darwin_symbol = "_copyfile", .linux_equiv = "reimplemented:unlink/access+ficlone|read/write+fstat/fchmod", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_copyfile) },
+        .{ .darwin_symbol = "_recvmsg_x", .linux_equiv = "libc:recvmsg(per-msghdr_x)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_recvmsg_x) },
+        .{ .darwin_symbol = "_sendmsg_x", .linux_equiv = "libc:sendmsg(per-msghdr_x)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_sendmsg_x) },
+        .{ .darwin_symbol = "_CCHmacInit", .linux_equiv = "std.crypto:hmac", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CCHmacInit) },
+        .{ .darwin_symbol = "_CCHmacUpdate", .linux_equiv = "std.crypto:hmac", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CCHmacUpdate) },
+        .{ .darwin_symbol = "_CCHmacFinal", .linux_equiv = "std.crypto:hmac", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CCHmacFinal) },
+        .{ .darwin_symbol = "_CCKeyDerivationPBKDF", .linux_equiv = "std.crypto:pbkdf2", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CCKeyDerivationPBKDF) },
+        .{ .darwin_symbol = "_CCCryptorCreateWithMode", .linux_equiv = "stub:kCCUnimplemented", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_CCCryptorCreateWithMode) },
+        .{ .darwin_symbol = "_CCCryptorUpdate", .linux_equiv = "stub:kCCUnimplemented", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_CCCryptorUpdate) },
+        .{ .darwin_symbol = "_CCCryptorReset", .linux_equiv = "stub:kCCUnimplemented", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_CCCryptorReset) },
+        .{ .darwin_symbol = "_CFURLCreateWithFileSystemPath", .linux_equiv = "corefoundation:url(posix-path)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFURLCreateWithFileSystemPath) },
+        .{ .darwin_symbol = "_CFURLGetFileSystemRepresentation", .linux_equiv = "corefoundation:url(posix-path)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFURLGetFileSystemRepresentation) },
+        .{ .darwin_symbol = "_CFUUIDCreate", .linux_equiv = "corefoundation:uuid", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFUUIDCreate) },
+        .{ .darwin_symbol = "_CFUUIDCreateString", .linux_equiv = "corefoundation:uuid", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFUUIDCreateString) },
+        .{ .darwin_symbol = "_CFBundleCreate", .linux_equiv = "corefoundation:bundle(dir-exists)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFBundleCreate) },
+        .{ .darwin_symbol = "_CFBundleCopyExecutableURL", .linux_equiv = "corefoundation:bundle(app-layout)", .status = .REIMPLEMENTED, .address = @intFromPtr(&shim_CFBundleCopyExecutableURL) },
+        .{ .darwin_symbol = "_LSOpenCFURLRef", .linux_equiv = "stub:kLSUnknownErr", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_LSOpenCFURLRef) },
         .{ .darwin_symbol = "dyld_stub_binder", .linux_equiv = "runtime:trap", .status = .STUB_FOR_PROBE_ONLY, .address = @intFromPtr(&shim_dyld_stub_binder) },
     };
 
@@ -8759,7 +9744,9 @@ fn shim_fsevent_noop_ptr(_: ?*anyopaque) callconv(.c) void {
     record("_FSEventStream");
 }
 fn shim_fsevent_set_queue(_: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {}
-fn shim_fsevent_start(_: ?*anyopaque) callconv(.c) u8 { return 0; }
+fn shim_fsevent_start(_: ?*anyopaque) callconv(.c) u8 {
+    return 0;
+}
 fn shim_fsevent_stop(_: ?*anyopaque) callconv(.c) void {}
 
 extern "c" fn dladdr(addr: ?*const anyopaque, info: *anyopaque) c_int;

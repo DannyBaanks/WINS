@@ -14,6 +14,9 @@ pub const CFTypeID = enum(usize) {
     dictionary = 5,
     date = 6,
     number = 7,
+    url = 8,
+    uuid = 9,
+    bundle = 10,
 };
 
 const CFData = struct {
@@ -76,6 +79,41 @@ const CFArray = struct {
 
     fn append(self: *CFArray, item: *anyopaque) void {
         self.items.append(std.heap.c_allocator, item) catch {};
+    }
+};
+
+const CFURL = struct {
+    obj: Object,
+    path: []u8,
+
+    fn create(path: []const u8) ?*CFURL {
+        const u = std.heap.c_allocator.create(CFURL) catch return null;
+        const copy = std.heap.c_allocator.dupe(u8, path) catch {
+            std.heap.c_allocator.destroy(u);
+            return null;
+        };
+        u.* = .{ .obj = .{ .type_id = .url, .refs = 1 }, .path = copy };
+        return u;
+    }
+};
+
+const CFUUID = struct {
+    obj: Object,
+    bytes: [16]u8,
+};
+
+const CFBundle = struct {
+    obj: Object,
+    path: []u8,
+
+    fn create(path: []const u8) ?*CFBundle {
+        const b = std.heap.c_allocator.create(CFBundle) catch return null;
+        const copy = std.heap.c_allocator.dupe(u8, path) catch {
+            std.heap.c_allocator.destroy(b);
+            return null;
+        };
+        b.* = .{ .obj = .{ .type_id = .bundle, .refs = 1 }, .path = copy };
+        return b;
     }
 };
 
@@ -181,6 +219,20 @@ pub fn release(p: ?*anyopaque) void {
             d.keys.deinit(std.heap.c_allocator);
             d.values.deinit(std.heap.c_allocator);
             std.heap.c_allocator.destroy(d);
+        },
+        .url => {
+            const u: *CFURL = @ptrCast(@alignCast(o));
+            std.heap.c_allocator.free(u.path);
+            std.heap.c_allocator.destroy(u);
+        },
+        .uuid => {
+            const u: *CFUUID = @ptrCast(@alignCast(o));
+            std.heap.c_allocator.destroy(u);
+        },
+        .bundle => {
+            const b: *CFBundle = @ptrCast(@alignCast(o));
+            std.heap.c_allocator.free(b.path);
+            std.heap.c_allocator.destroy(b);
         },
     }
 }
@@ -573,4 +625,135 @@ pub fn stringGetBytes(p: ?*anyopaque, range: CFRange, buf: ?[*]u8, max_len: c_lo
 /// strings are already normalized; non-ASCII callers get the input unchanged.
 pub fn stringNormalize(p: ?*anyopaque, _: c_long) void {
     _ = asString(p) orelse return;
+}
+
+// ---- CFURL / CFUUID / CFBundle (cmake queries bundle + UUID at startup) ----
+//
+// URLs store a POSIX path exactly as CFURLCreateWithFileSystemPath(KPOSIX)
+// produces and CFURLGetFileSystemRepresentation hands back. Bundles are
+// directories that must exist; the executable URL uses the .app/Contents/
+// MacOS layout CoreFoundation documents. CFUUID is random version 4, like
+// the real one.
+
+extern "c" fn access(path: [*:0]const u8, amode: c_int) c_int;
+
+fn asUrl(p: ?*anyopaque) ?*CFURL {
+    const o = asObject(p) orelse return null;
+    if (o.type_id != .url) return null;
+    return @ptrCast(@alignCast(o));
+}
+
+fn asUuid(p: ?*anyopaque) ?*CFUUID {
+    const o = asObject(p) orelse return null;
+    if (o.type_id != .uuid) return null;
+    return @ptrCast(@alignCast(o));
+}
+
+fn asBundle(p: ?*anyopaque) ?*CFBundle {
+    const o = asObject(p) orelse return null;
+    if (o.type_id != .bundle) return null;
+    return @ptrCast(@alignCast(o));
+}
+
+pub fn urlCreateWithPath(path: []const u8) ?*anyopaque {
+    const u = CFURL.create(path) orelse return null;
+    return @ptrCast(u);
+}
+
+pub fn urlGetFileSystemRepresentation(p: ?*anyopaque, buf: ?[*]u8, maxlen: c_long) bool {
+    const u = asUrl(p) orelse return false;
+    const out = buf orelse return false;
+    if (maxlen <= 0) return false;
+    const cap: usize = @intCast(maxlen);
+    if (u.path.len + 1 > cap) return false;
+    @memcpy(out[0..u.path.len], u.path);
+    out[u.path.len] = 0;
+    return true;
+}
+
+extern "c" fn getrandom(buf: *anyopaque, buflen: usize, flags: c_uint) isize;
+extern "c" fn clock_gettime(clk_id: c_int, tp: *std.c.timespec) c_int;
+
+fn uuidRandomBytes(out: *[16]u8) void {
+    if (getrandom(out, 16, 0) == 16) return;
+    // Cold path (getrandom refused): blend a coarse clock and an address; the
+    // result only has to be unique per process, and the v4 bits come next.
+    var ts: std.c.timespec = undefined;
+    _ = clock_gettime(0, &ts); // CLOCK_REALTIME
+    var h0 = std.hash.Wyhash.init(0);
+    h0.update(std.mem.asBytes(&ts));
+    const here: usize = @intFromPtr(out);
+    h0.update(std.mem.asBytes(&here));
+    const a = h0.final();
+    var h1 = std.hash.Wyhash.init(a);
+    h1.update(std.mem.asBytes(&ts));
+    h1.update(std.mem.asBytes(&here));
+    const b = h1.final();
+    @memcpy(out[0..8], std.mem.asBytes(&a));
+    @memcpy(out[8..16], std.mem.asBytes(&b));
+}
+
+pub fn uuidCreate() ?*anyopaque {
+    const u = std.heap.c_allocator.create(CFUUID) catch return null;
+    var b: [16]u8 = undefined;
+    uuidRandomBytes(&b);
+    b[6] = (b[6] & 0x0F) | 0x40; // version 4
+    b[8] = (b[8] & 0x3F) | 0x80; // RFC 4122 variant
+    u.* = .{ .obj = .{ .type_id = .uuid, .refs = 1 }, .bytes = b };
+    return @ptrCast(u);
+}
+
+/// CFUUIDCreateString: uppercase, hyphenated, like CoreFoundation.
+pub fn uuidCreateString(p: ?*anyopaque) ?*anyopaque {
+    const u = asUuid(p) orelse return null;
+    var s: [37]u8 = undefined;
+    const hex = "0123456789ABCDEF";
+    var j: usize = 0;
+    for (u.bytes, 0..) |byte, i| {
+        if (i == 4 or i == 6 or i == 8 or i == 10) {
+            s[j] = '-';
+            j += 1;
+        }
+        s[j] = hex[byte >> 4];
+        s[j + 1] = hex[byte & 0x0F];
+        j += 2;
+    }
+    s[36] = 0;
+    const copy = CFString.create(s[0..36]) orelse return null;
+    return @ptrCast(copy);
+}
+
+/// CFBundleCreate(allocator, bundleURL): the pointed directory must exist,
+/// exactly like CoreFoundation, which reads Info.plist out of it.
+pub fn bundleCreate(url: ?*anyopaque) ?*anyopaque {
+    const u = asUrl(url) orelse return null;
+    var zbuf: [4096]u8 = undefined;
+    if (u.path.len == 0 or u.path.len >= zbuf.len) return null;
+    @memcpy(zbuf[0..u.path.len], u.path);
+    zbuf[u.path.len] = 0;
+    if (access(@ptrCast(&zbuf), 0) != 0) return null; // F_OK
+    const b = CFBundle.create(u.path) orelse return null;
+    return @ptrCast(b);
+}
+
+/// CFBundleCopyExecutableURL: .app/Contents/MacOS/<name> when it exists.
+pub fn bundleCopyExecutableURL(p: ?*anyopaque) ?*anyopaque {
+    const b = asBundle(p) orelse return null;
+    const base = std.fs.path.basename(b.path);
+    if (!std.mem.endsWith(u8, base, ".app")) return null;
+    const name = base[0 .. base.len - 4];
+    const mid = "/Contents/MacOS/";
+    if (b.path.len + mid.len + name.len + 1 > 4096) return null;
+    var zbuf: [4096]u8 = undefined;
+    var n: usize = 0;
+    @memcpy(zbuf[n..][0..b.path.len], b.path);
+    n += b.path.len;
+    @memcpy(zbuf[n..][0..mid.len], mid);
+    n += mid.len;
+    @memcpy(zbuf[n..][0..name.len], name);
+    n += name.len;
+    zbuf[n] = 0;
+    if (access(@ptrCast(&zbuf), 0) != 0) return null; // F_OK
+    const u = CFURL.create(zbuf[0..n]) orelse return null;
+    return @ptrCast(u);
 }
