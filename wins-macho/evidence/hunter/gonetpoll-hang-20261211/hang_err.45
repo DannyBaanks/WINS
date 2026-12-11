@@ -1,0 +1,82 @@
+[kq] create fd=3 eventfd=4
+[kq.user] ident=0xee1eb9f4 flags=0x1 fflags=0x0 eventfd=4 user_ident=0x0
+[kq.user] ident=0xee1eb9f4 flags=0x4 fflags=0x1000000 eventfd=4 user_ident=0xee1eb9f4
+[kq.apply] fd=5 add=true want=0x1 udata=0x7462ac4b86c80001
+[kq.apply] fd=5 add=true want=0x4 udata=0x7462ac4b86c80001
+[kq.user] ident=0xee1eb9f4 flags=0x8 fflags=0x0 eventfd=4 user_ident=0xee1eb9f4
+[kevent] fd=5 epoll=0x1 udata=0x7462ac4b86c80001
+[kq.apply] fd=6 add=true want=0x1 udata=0x7462ac4b85c00001
+[kq.apply] fd=7 add=true want=0x1 udata=0x7462ac4b84b80001
+[kq.apply] fd=7 add=true want=0x4 udata=0x7462ac4b84b80001
+[kq.apply] fd=6 add=true want=0x4 udata=0x7462ac4b85c00001
+[kevent] fd=7 epoll=0x4 udata=0x7462ac4b84b80001
+[kevent] fd=6 epoll=0x4 udata=0x7462ac4b85c00001
+[kevent] fd=7 epoll=0x4 udata=0x7462ac4b84b80001
+[kevent] fd=6 epoll=0x4 udata=0x7462ac4b85c00001
+[kevent] fd=7 epoll=0x4 udata=0x7462ac4b84b80001
+[kevent] fd=6 epoll=0x4 udata=0x7462ac4b85c00001
+[kevent] fd=7 epoll=0x4 udata=0x7462ac4b84b80001
+[kevent] fd=6 epoll=0x4 udata=0x7462ac4b85c00001
+[kevent] fd=7 epoll=0x4 udata=0x7462ac4b84b80001
+[kevent] fd=6 epoll=0x4 udata=0x7462ac4b85c00001
+[kevent] fd=7 epoll=0x4 udata=0x7462ac4b84b80001
+[kevent] fd=6 epoll=0x4 udata=0x7462ac4b85c00001
+[kevent] fd=7 epoll=0x4 udata=0x7462ac4b84b80001
+[kevent] fd=6 epoll=0x4 udata=0x7462ac4b85c00001
+[kevent] fd=7 epoll=0x4 udata=0x7462ac4b84b80001
+[kevent] fd=6 epoll=0x4 udata=0x7462ac4b85c00001
+[kevent] fd=7 epoll=0x4 udata=0x7462ac4b84b80001
+[kevent] fd=6 epoll=0x4 udata=0x7462ac4b85c00001
+[kevent] fd=7 epoll=0x4 udata=0x7462ac4b84b80001
+[kevent] fd=6 epoll=0x4 udata=0x7462ac4b85c00001
+[kevent] fd=7 epoll=0x4 udata=0x7462ac4b84b80001
+[kevent] fd=6 epoll=0x4 udata=0x7462ac4b85c00001
+[kevent] fd=7 epoll=0x5 udata=0x7462ac4b84b80001
+[kevent] fd=6 epoll=0x4 udata=0x7462ac4b85c00001
+[kevent] fd=7 epoll=0x4 udata=0x7462ac4b84b80001
+[kevent] fd=6 epoll=0x4 udata=0x7462ac4b85c00001
+[kevent] fd=7 epoll=0x4 udata=0x7462ac4b84b80001
+[kevent] fd=6 epoll=0x4 udata=0x7462ac4b85c00001
+[kevent] fd=7 epoll=0x4 udata=0x7462ac4b84b80001
+[kevent] fd=6 epoll=0x4 udata=0x7462ac4b85c00001
+[kevent] fd=7 epoll=0x4 udata=0x7462ac4b84b80001
+[kevent] fd=6 epoll=0x4 udata=0x7462ac4b85c00001
+[kevent] fd=7 epoll=0x4 udata=0x7462ac4b84b80001
+[kevent] fd=6 epoll=0x4 udata=0x7462ac4b85c00001
+[kevent] fd=7 epoll=0x4 udata=0x7462ac4b84b80001
+[kevent] fd=6 epoll=0x4 udata=0x7462ac4b85c00001
+[kevent] fd=7 epoll=0x4 udata=0x7462ac4b84b80001
+[kevent] fd=6 epoll=0x4 udata=0x7462ac4b85c00001
+[kevent] fd=7 epoll=0x4 udata=0x7462ac4b84b80001
+[kevent] fd=6 epoll=0x4 udata=0x7462ac4b85c00001
+[kevent] fd=7 epoll=0x4 udata=0x7462ac4b84b80001
+[kevent] fd=6 epoll=0x4 udata=0x7462ac4b85c00001
+[kevent] fd=7 epoll=0x4 udata=0x7462ac4b84b80001
+[kevent] fd=6 epoll=0x4 udata=0x7462ac4b85c00001
+[kevent] fd=7 epoll=0x4 udata=0x7462ac4b84b80001
+[kevent] fd=6 epoll=0x4 udata=0x7462ac4b85c00001
+[kevent] fd=7 epoll=0x4 udata=0x7462ac4b84b80001
+[kevent] fd=6 epoll=0x4 udata=0x7462ac4b85c00001
+[kevent] fd=7 epoll=0x4 udata=0x7462ac4b84b80001
+[kevent] fd=6 epoll=0x4 udata=0x7462ac4b85c00001
+[kevent] fd=7 epoll=0x4 udata=0x7462ac4b84b80001
+[kevent] fd=6 epoll=0x4 udata=0x7462ac4b85c00001
+[kevent] fd=7 epoll=0x4 udata=0x7462ac4b84b80001
+[kevent] fd=6 epoll=0x5 udata=0x7462ac4b85c00001
+[kevent] fd=7 epoll=0x4 udata=0x7462ac4b84b80001
+[kevent] fd=6 epoll=0x5 udata=0x7462ac4b85c00001
+[kevent] fd=7 epoll=0x4 udata=0x7462ac4b84b80001
+[kevent] fd=6 epoll=0x4 udata=0x7462ac4b85c00001
+[kevent] fd=7 epoll=0x4 udata=0x7462ac4b84b80001
+[kevent] fd=6 epoll=0x4 udata=0x7462ac4b85c00001
+[kq.user] ident=0xee1eb9f4 flags=0x4 fflags=0x1000000 eventfd=4 user_ident=0xee1eb9f4
+[kevent] fd=7 epoll=0x4 udata=0x7462ac4b84b80001
+[kevent] fd=6 epoll=0x4 udata=0x7462ac4b85c00001
+[kevent] fd=7 epoll=0x4 udata=0x7462ac4b84b80001
+[kevent] fd=6 epoll=0x4 udata=0x7462ac4b85c00001
+[kevent] fd=6 epoll=0x5 udata=0x7462ac4b85c00001
+[kevent] fd=6 epoll=0x5 udata=0x7462ac4b85c00001
+[kq.apply] fd=5 add=true want=0x1 udata=0x7462ac4b85c00002
+[kq.apply] fd=5 add=true want=0x4 udata=0x7462ac4b85c00002
+[kq.apply] fd=5 add=true want=0x1 udata=0x7462ac4b85c00003
+[kq.apply] fd=5 add=true want=0x4 udata=0x7462ac4b85c00003

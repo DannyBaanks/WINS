@@ -1,0 +1,17 @@
+PUNTO DE PERDIDA: el hang termina REGISTRANDO; el sano ENTREGA.
+
+hang_46 — 3 lineas finales (despues de esto, cero [kevent] para siempre):
+  [kq.apply] fd=5 add=true want=0x4 udata=0x76105d836c680002
+  [kq.apply] fd=5 add=true want=0x1 udata=0x76105d836c680003
+  [kq.apply] fd=5 add=true want=0x4 udata=0x76105d836c680003
+
+run sano — la misma secuencia de registrosnormalizada (udata=U) seguida
+de las entregas que en el hang nunca llegan:
+  [kq.apply] fd=5 add=true want=0x4 udata=0x707a34636d700002
+  [kq.apply] fd=5 add=true want=0x1 udata=0x707a34636d700003
+  [kq.apply] fd=5 add=true want=0x4 udata=0x707a34636d700003
+  [kevent] fd=5 epoll=0x1d udata=0x707a34636d700003
+  [kevent] fd=5 epoll=0x1d udata=0x707a34636d700003
+
+Muestra viva de un hung: estado=S, utime_delta=0 ticks en 3s,
+wchan=futex_do_wait, 6 threads host. Parqueado; no spin, no crash.
