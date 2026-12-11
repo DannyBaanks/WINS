@@ -136,6 +136,11 @@ involved in this species and stays as-is.
   WINS_MACHO_KEVENT_LOG=1 at GOMAXPROCS=4 (the failing cell): 114
   `[kevent]` deliveries, `go file=hola http=pong refused=true enoent=true`,
   34 ms wall, rc=0.
+- `fix-gate-128checks.log` — full real-corpus gate re-run post-fix:
+  128 PASS / 0 FAIL in 23 s (sqlite3/tree/lua/cmake/ninja/7zz/rg/abi/dyld,
+  including `abi_socket kn=1 udata=1` — the kqueue surface beyond go).
+  Two log lines sanitized (mktemp dir + abi-dylib path) for publication;
+  content otherwise as captured.
 - Combined 801 runs, 0 hangs, 0 poison-emissions. Hang rate pre-fix was
   ~4/100 manual at GOMAXPROCS=4: P(0 hangs in 267 runs of that cell with
   the bug still live) ≈ 0.96^267 ≈ 2e-5.
