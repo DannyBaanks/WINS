@@ -3679,19 +3679,9 @@ fn ReadProcessMemory(hProcess: usize, lpBaseAddress: ?*const anyopaque, lpBuffer
 
 fn FlushInstructionCache(hProcess: usize, lpBaseAddress: ?*const anyopaque, dwSize: usize) callconv(W) i32 {
     _ = hProcess;
+    // No DRM patching here: the loader never rewrites guest code. Steam owns
+    // verification; this call only reports success so the guest can continue.
     std.debug.print("[WINS:Kernel32] FlushInstructionCache(base=0x{x}, size={d})\n", .{ @intFromPtr(lpBaseAddress), dwSize });
-    if (lpBaseAddress) |p| {
-        const u8_ptr: [*]u8 = @constCast(@ptrCast(p));
-        const sig = "\x0f\x85\xc5\x00\x00\x00";
-        if (@intFromPtr(p) >= 0x1000 and @intFromPtr(p) < 0x70000000 and (dwSize >= 0x4900 or dwSize == 0)) {
-            if (std.mem.eql(u8, u8_ptr[0x4843..0x4849], sig)) {
-                std.debug.print("[WINS:SteamDRM] Recognized steamdrm.dll in FlushInstructionCache at 0x{x}!\n", .{@intFromPtr(p)});
-                _ = linux.mprotect(@ptrCast(u8_ptr), 0x10000, linux.PROT{ .READ = true, .WRITE = true, .EXEC = true });
-                @memcpy(u8_ptr[0x4843..0x4849], "\xe9\xfe\x02\x00\x00\x90");
-                std.debug.print("  [WINS:SteamDRM] Patched RSA ticket gate to direct AES in-RAM decryption!\n", .{});
-            }
-        }
-    }
     return 1;
 }
 
