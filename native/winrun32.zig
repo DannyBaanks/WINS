@@ -7,6 +7,7 @@
 const std = @import("std");
 const linux = std.os.linux;
 const d3d9 = @import("wins_d3d9.zig");
+const ddraw_mod = @import("wins_ddraw.zig");
 // The shared API libraries. winrun32 grew its own partial copy of this surface
 // (Kernel32 through line ~1900, plus steam/bink/d3d9), which left 87 of 7zr's
 // 139 imports unhandled and silently routed to a stub returning 0. Anything
@@ -20,6 +21,7 @@ const dsound_mod = @import("wins_dsound.zig");
 const dshow_mod = @import("wins_dshow.zig");
 const user32_mod = @import("wins_user32.zig");
 const dinput_mod = @import("wins_dinput.zig");
+const dinput1_mod = @import("wins_dinput1.zig");
 const xinput_mod = @import("wins_xinput.zig");
 const bink_mod = @import("wins_bink.zig");
 // winrun_gui_support and x11_window are NOT imported: they need static libX11,
@@ -1519,7 +1521,18 @@ fn OpenEventA(dwDesiredAccess: u32, bInheritHandle: i32, lpName: ?[*:0]const u8)
 fn CreateMutexA(lpMutexAttributes: ?*anyopaque, bInitialOwner: i32, lpName: ?[*:0]const u8) callconv(W) usize {
     _ = lpMutexAttributes;
     const name: ?[]const u8 = if (lpName) |n| std.mem.sliceTo(n, 0) else null;
-    return threads_mod.createMutex(bInitialOwner != 0, name);
+    // Win32 contract: ERROR_ALREADY_EXISTS when the name is taken, and a clean
+    // last error when the kernel object is fresh. Leaving a stale code behind
+    // (a previous GetFileAttributes failure, say) makes single-instance checks
+    // in Win95-era programs misfire: Fallout 2 reads GetLastError after
+    // CreateMutexA("FALLOUT II") and shows "Program already running." if it is
+    // not zero. The named-object namespace is per-process here, so the first
+    // CreateMutex is always fresh.
+    const existed = if (name) |n| n.len > 0 and threads_mod.hasNamedPublic(.mutex, n) else false;
+    const h = threads_mod.createMutex(bInitialOwner != 0, name);
+    g_last_error = if (existed) 183 else 0;
+    std.debug.print("[WINS:Kernel32] CreateMutexA(\"{s}\") -> 0x{x} (existed={})\n", .{ name orelse "(null)", h, existed });
+    return h;
 }
 
 fn CreateSemaphoreA(lpSemaphoreAttributes: ?*anyopaque, lInitialCount: i32, lMaximumCount: i32, lpName: ?[*:0]const u8) callconv(W) usize {
@@ -2031,6 +2044,7 @@ fn CloseHandle(hObject: usize) callconv(W) i32 {
 /// when the file cannot be had: not found, already exists, access denied.
 const GENERIC_READ: u32 = 0x80000000;
 const GENERIC_WRITE: u32 = 0x40000000;
+const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x02000000;
 const CREATE_NEW: u32 = 1;
 const CREATE_ALWAYS: u32 = 2;
 const OPEN_EXISTING: u32 = 3;
@@ -2041,7 +2055,7 @@ const ERROR_ACCESS_DENIED: u32 = 5;
 const ERROR_ALREADY_EXISTS: u32 = 183;
 
 fn CreateFileA(lpFileName: ?[*:0]const u8, dwDesiredAccess: u32, dwShareMode: u32, lpSecurityAttributes: ?*anyopaque, dwCreationDisposition: u32, dwFlagsAndAttributes: u32, hTemplateFile: usize) callconv(W) usize {
-    _ = dwShareMode; _ = lpSecurityAttributes; _ = dwFlagsAndAttributes; _ = hTemplateFile;
+    _ = dwShareMode; _ = lpSecurityAttributes; _ = hTemplateFile;
     if (lpFileName) |fn_ptr| {
         const path = std.mem.sliceTo(fn_ptr, 0);
         std.debug.print("[WINS:Kernel32] CreateFileA(\"{s}\", access=0x{x}, disp={d})\n", .{ path, dwDesiredAccess, dwCreationDisposition });
@@ -2080,6 +2094,21 @@ fn CreateFileA(lpFileName: ?[*:0]const u8, dwDesiredAccess: u32, dwShareMode: u3
 
         const fd = linux.open(norm_slice.ptr, open_flags, 0o644);
         if (linux.errno(fd) == .SUCCESS) {
+            // On Windows CreateFile on a directory fails unless the caller asked
+            // for FILE_FLAG_BACKUP_SEMANTICS. Letting the open succeed makes the
+            // guest believe a directory is a file (Fallout 2 does exactly that
+            // while probing its data paths, then walks into it with chdir).
+            var stx: linux.Statx = undefined;
+            const st_rc = linux.statx(linux.AT.FDCWD, norm_slice.ptr, 0, .{ .TYPE = true }, &stx);
+            if (linux.errno(st_rc) == .SUCCESS and
+                (stx.mode & linux.S.IFMT) == linux.S.IFDIR and
+                (dwFlagsAndAttributes & FILE_FLAG_BACKUP_SEMANTICS) == 0)
+            {
+                _ = linux.close(@intCast(fd));
+                g_last_error = 5; // ERROR_ACCESS_DENIED
+                std.debug.print("  -> FAILED (is a directory)\n", .{});
+                return 0xFFFFFFFF;
+            }
             std.debug.print("  -> SUCCESS fd={}\n", .{fd});
             g_last_error = 0;
             return @as(usize, @intCast(fd)) + 0x10000;
@@ -2134,7 +2163,7 @@ fn CreateFileA(lpFileName: ?[*:0]const u8, dwDesiredAccess: u32, dwShareMode: u3
             .EXIST => ERROR_ALREADY_EXISTS,
             else => ERROR_FILE_NOT_FOUND,
         };
-        std.debug.print("  -> FAILED (kernel errno {d})\n", .{@intFromEnum(open_errno)});
+        std.debug.print("  -> FAILED (kernel errno {d}) resolved=\"{s}\"\n", .{ @intFromEnum(open_errno), norm_slice });
         return 0xFFFFFFFF; // INVALID_HANDLE_VALUE
     }
     std.debug.print("  -> FAILED (null name)\n", .{});
@@ -2542,10 +2571,27 @@ fn CreateDirectoryW(lpPathName: ?[*:0]const u16, lpSecurityAttributes: ?*anyopaq
 }
 
 fn GetCurrentDirectoryA(nBufferLength: u32, lpBuffer: ?[*]u8) callconv(W) u32 {
+    // The real host working directory, as a Z: path. Programs save this and
+    // later restore it with SetCurrentDirectoryA; answering "./" (the old
+    // shim) made the restore a no-op, so Fallout 2 walked into data/ while
+    // probing its search path and never came back.
     if (lpBuffer == null or nBufferLength == 0) return 0;
-    const cur = "./";
-    const len: u32 = @min(nBufferLength - 1, @as(u32, @intCast(cur.len)));
-    @memcpy(lpBuffer.?[0..len], cur[0..len]);
+    var host: [900]u8 = undefined;
+    const rc = linux.readlink("/proc/self/cwd", &host, host.len);
+    if (linux.errno(rc) != .SUCCESS) return 0;
+    const host_len: usize = rc;
+    // "Z:" + the path with backslashes.
+    var win: [1024]u8 = undefined;
+    win[0] = 'Z';
+    win[1] = ':';
+    var n: usize = 2;
+    for (host[0..host_len]) |ch| {
+        if (n >= win.len) break;
+        win[n] = if (ch == '/') '\\' else ch;
+        n += 1;
+    }
+    const len: u32 = @intCast(@min(@as(usize, nBufferLength - 1), n));
+    @memcpy(lpBuffer.?[0..len], win[0..len]);
     lpBuffer.?[len] = 0;
     return len;
 }
@@ -3448,6 +3494,8 @@ fn LoadLibraryA(lpLibFileName: ?[*:0]const u8) callconv(W) usize {
         if (std.ascii.eqlIgnoreCase(slice, "winmm") or std.ascii.eqlIgnoreCase(slice, "winmm.dll")) return 0x76B00000;
         if (std.ascii.eqlIgnoreCase(slice, "dinput8") or std.ascii.eqlIgnoreCase(slice, "dinput8.dll")) return 0x72200000;
         if (std.ascii.eqlIgnoreCase(slice, "dsound") or std.ascii.eqlIgnoreCase(slice, "dsound.dll")) return 0x73F10000;
+        if (std.ascii.eqlIgnoreCase(slice, "ddraw") or std.ascii.eqlIgnoreCase(slice, "ddraw.dll")) return 0xDDAA0000;
+        if (std.ascii.eqlIgnoreCase(slice, "dinput") or std.ascii.eqlIgnoreCase(slice, "dinput.dll")) return 0xD1A00000;
         if (std.ascii.eqlIgnoreCase(slice, "xinput1_3") or std.ascii.eqlIgnoreCase(slice, "xinput1_3.dll") or
             std.ascii.eqlIgnoreCase(slice, "xinput1_4") or std.ascii.eqlIgnoreCase(slice, "xinput1_4.dll") or
             std.ascii.eqlIgnoreCase(slice, "xinput1_2") or std.ascii.eqlIgnoreCase(slice, "xinput1_2.dll") or
@@ -3631,19 +3679,9 @@ fn ReadProcessMemory(hProcess: usize, lpBaseAddress: ?*const anyopaque, lpBuffer
 
 fn FlushInstructionCache(hProcess: usize, lpBaseAddress: ?*const anyopaque, dwSize: usize) callconv(W) i32 {
     _ = hProcess;
+    // No DRM patching here: the loader never rewrites guest code. Steam owns
+    // verification; this call only reports success so the guest can continue.
     std.debug.print("[WINS:Kernel32] FlushInstructionCache(base=0x{x}, size={d})\n", .{ @intFromPtr(lpBaseAddress), dwSize });
-    if (lpBaseAddress) |p| {
-        const u8_ptr: [*]u8 = @constCast(@ptrCast(p));
-        const sig = "\x0f\x85\xc5\x00\x00\x00";
-        if (@intFromPtr(p) >= 0x1000 and @intFromPtr(p) < 0x70000000 and (dwSize >= 0x4900 or dwSize == 0)) {
-            if (std.mem.eql(u8, u8_ptr[0x4843..0x4849], sig)) {
-                std.debug.print("[WINS:SteamDRM] Recognized steamdrm.dll in FlushInstructionCache at 0x{x}!\n", .{@intFromPtr(p)});
-                _ = linux.mprotect(@ptrCast(u8_ptr), 0x10000, linux.PROT{ .READ = true, .WRITE = true, .EXEC = true });
-                @memcpy(u8_ptr[0x4843..0x4849], "\xe9\xfe\x02\x00\x00\x90");
-                std.debug.print("  [WINS:SteamDRM] Patched RSA ticket gate to direct AES in-RAM decryption!\n", .{});
-            }
-        }
-    }
     return 1;
 }
 
@@ -5567,6 +5605,82 @@ fn timeGetTime() callconv(W) u32 {
     return GetTickCount();
 }
 
+// ---------------------------------------------------------------------------
+// WINMM multimedia timers (timeSetEvent / timeKillEvent)
+// ---------------------------------------------------------------------------
+// The guest asks the multimedia timer for a periodic or one-shot callback. The
+// callback is guest code, so it has to run on a thread with the guest TIB/FS:
+// threads_mod.createThread already gives every new thread that setup, so the
+// timer thread is an ordinary WINS guest thread that sleeps and calls back.
+const MmTimerProc = *const fn (u32, u32, usize, usize, usize) callconv(W) void;
+
+const MmTimer = struct {
+    id: u32,
+    cb: ?MmTimerProc,
+    user: usize,
+    period_ms: u32,
+    once: bool,
+    cancelled: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+};
+
+const MM_TIMER_MAX = 32;
+var g_mm_timers: [MM_TIMER_MAX]?*MmTimer = [_]?*MmTimer{null} ** MM_TIMER_MAX;
+var g_mm_timer_next: u32 = 1;
+
+fn sleepMs(ms: u32) void {
+    var req: linux.timespec = .{ .sec = @intCast(ms / 1000), .nsec = @intCast(@as(u64, ms % 1000) * 1_000_000) };
+    _ = linux.nanosleep(&req, null);
+}
+
+fn mmTimerThread(param: ?*anyopaque) callconv(W) u32 {
+    const t: *MmTimer = @ptrCast(@alignCast(param.?));
+    while (!t.cancelled.load(.acquire)) {
+        sleepMs(t.period_ms);
+        if (t.cancelled.load(.acquire)) break;
+        if (t.cb) |cb| cb(t.id, 0, t.user, 0, 0);
+        if (t.once) break;
+    }
+    return 0;
+}
+
+const TIME_ONESHOT: u32 = 0x0000;
+const TIME_PERIODIC: u32 = 0x0001;
+
+fn timeSetEvent(uDelay: u32, uResolution: u32, lpTimeProc: ?MmTimerProc, dwUser: usize, fuEvent: u32) callconv(W) u32 {
+    _ = uResolution;
+    const proc = lpTimeProc orelse return 0;
+    const timer = std.heap.page_allocator.create(MmTimer) catch return 0;
+    const id = g_mm_timer_next;
+    g_mm_timer_next +%= 1;
+    if (g_mm_timer_next == 0) g_mm_timer_next = 1;
+    timer.* = .{
+        .id = id,
+        .cb = proc,
+        .user = dwUser,
+        .period_ms = @max(uDelay, 1),
+        .once = (fuEvent & TIME_PERIODIC) == 0,
+    };
+    const slot = id % MM_TIMER_MAX;
+    g_mm_timers[slot] = timer;
+    if (threads_mod.createThread(0, mmTimerThread, timer, 0, null) == 0) {
+        std.heap.page_allocator.destroy(timer);
+        g_mm_timers[slot] = null;
+        return 0;
+    }
+    return id;
+}
+
+fn timeKillEvent(uTimerID: u32) callconv(W) u32 {
+    const slot = uTimerID % MM_TIMER_MAX;
+    if (g_mm_timers[slot]) |t| {
+        if (t.id == uTimerID) {
+            t.cancelled.store(true, .release);
+            return 0; // TIMERR_NOERROR
+        }
+    }
+    return 4; // TIMERR_NOCANDO
+}
+
 // ============================================================================
 // DirectInput8 — minimal real object (this machine reports no input devices)
 // ============================================================================
@@ -6026,11 +6140,19 @@ fn resolveImport(dll: []const u8, name: []const u8) ?*const anyopaque {
         if (std.mem.eql(u8, name, "GetStockObject")) return @ptrCast(&GetStockObject);
     } else if (std.ascii.eqlIgnoreCase(dll, "winmm.dll") or std.ascii.eqlIgnoreCase(dll, "winmm")) {
         if (std.mem.eql(u8, name, "timeGetTime")) return @ptrCast(&timeGetTime);
+        if (std.mem.eql(u8, name, "timeSetEvent")) return @ptrCast(&timeSetEvent);
+        if (std.mem.eql(u8, name, "timeKillEvent")) return @ptrCast(&timeKillEvent);
         if (msvcrt_mod.lookupWinmm(name)) |addr| return @ptrFromInt(addr);
     } else if (std.ascii.eqlIgnoreCase(dll, "xinput1_3.dll") or std.ascii.eqlIgnoreCase(dll, "xinput1_4.dll") or
         std.ascii.eqlIgnoreCase(dll, "xinput1_2.dll") or std.ascii.eqlIgnoreCase(dll, "xinput9_1_0.dll"))
     {
         if (xinput_mod.lookupXinput(name)) |addr| return @ptrFromInt(addr);
+    } else if (std.ascii.eqlIgnoreCase(dll, "dinput.dll") or std.ascii.eqlIgnoreCase(dll, "dinput")) {
+        // DirectInput 1-7 (dinput.dll): the pre-DX8 API. Fallout 2 loads it by
+        // hand and asks for DirectInputCreateA; wins_dinput.zig owns the object
+        // graph (IDirectInput + IDirectInputDevice for keyboard and mouse).
+        if (dinput1_mod.lookupDinput(name)) |addr| return @ptrFromInt(addr);
+        return null;
     } else if (std.ascii.eqlIgnoreCase(dll, "dinput8.dll") or std.ascii.eqlIgnoreCase(dll, "dinput8")) {
         if (std.mem.eql(u8, name, "DirectInput8Create")) return @ptrCast(&DirectInput8Create);
     } else if (std.ascii.eqlIgnoreCase(dll, "comctl32.dll") or std.ascii.eqlIgnoreCase(dll, "comctl32")) {
@@ -6055,6 +6177,14 @@ fn resolveImport(dll: []const u8, name: []const u8) ?*const anyopaque {
         // rather than implied by a silent success.
         if (dsound_mod.lookupDsound(name)) |addr| return @ptrFromInt(addr);
         std.debug.print("[WINS:dsound] dsound!{s} is not available\n", .{name});
+        return null;
+    } else if (std.ascii.eqlIgnoreCase(dll, "ddraw.dll") or std.ascii.eqlIgnoreCase(dll, "ddraw")) {
+        // DirectDraw: the 2D blitting layer the 1998-era games call before
+        // anyone had a GPU API worth the name. wins_ddraw.zig owns the object
+        // graph (IDirectDraw + IDirectDrawSurface + IDirectDrawPalette) and
+        // presents through an X11 window opened with dlopen.
+        if (ddraw_mod.lookupDdraw(name)) |addr| return @ptrFromInt(addr);
+        std.debug.print("[WINS:ddraw] ddraw!{s} is not available\n", .{name});
         return null;
     } else if (std.ascii.eqlIgnoreCase(dll, "ntdll.dll") or std.ascii.eqlIgnoreCase(dll, "ntdll")) {
         if (std.mem.eql(u8, name, "NtSetInformationThread")) return @ptrCast(&NtSetInformationThread);
@@ -6142,6 +6272,8 @@ fn dllNameForHandle(hModule: usize) ?[]const u8 {
     return switch (hModule) {
         0x72500000 => "xinput1_3.dll",
         0x73F10000 => "dsound.dll",
+        0xDDAA0000 => "ddraw.dll",
+        0xD1A00000 => "dinput.dll",
         0x773D0000 => "comctl32.dll",
         0x72200000 => "dinput8.dll",
         0x7C800000 => "kernel32.dll",
@@ -6184,6 +6316,8 @@ fn GetProcAddress(hModule: usize, lpProcName: ?[*:0]const u8) callconv(W) ?*cons
             resolveImport("d3d9.dll", slice) orelse
             resolveImport("d3dx9_38.dll", slice) orelse
             resolveImport("dsound.dll", slice) orelse
+            resolveImport("ddraw.dll", slice) orelse
+            resolveImport("dinput.dll", slice) orelse
             resolveImport("xinput1_3.dll", slice) orelse
             resolveImport("dinput8.dll", slice) orelse
             resolveImport("advapi32.dll", slice) orelse

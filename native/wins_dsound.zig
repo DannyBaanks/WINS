@@ -1238,10 +1238,19 @@ fn logFormatOnce(d: *const DSBUFFERDESC) void {
 fn devCreateSoundBuffer(p: *anyopaque, desc: ?*DSBUFFERDESC, out: ?*?*anyopaque, outer: ?*anyopaque) callconv(W) HRESULT {
     traceFirst(26, "devCreateSoundBuffer", @returnAddress());
     _ = p;
-    if (outer != null) return DSERR_INVALIDCALL;
+    if (outer != null) {
+        std.debug.print("[WINS:DSound] CreateSoundBuffer with a non-null outer (0x{x}) refused\n", .{@intFromPtr(outer.?)});
+        return DSERR_INVALIDCALL;
+    }
     const d = desc orelse return E_INVALIDARG;
     const o = out orelse return E_INVALIDARG;
-    if (d.dwSize < 36) return E_INVALIDARG;
+    // DX3/DX5 shipped a 20-byte DSBUFFERDESC; DX7 grew it to 36. A 1998 game
+    // passes the small one, so the size guard has to accept both -- refusing 20
+    // is what made Fallout 2's sound init fail and the game exit(1).
+    if (d.dwSize < 20) {
+        std.debug.print("[WINS:DSound] CreateSoundBuffer dwSize={d} too small\n", .{d.dwSize});
+        return E_INVALIDARG;
+    }
     if ((d.dwFlags & DSBCAPS_PRIMARYBUFFER) == 0 and d.lpwfxFormat == null) return E_INVALIDARG;
     const slot = poolTake() orelse {
         std.debug.print("[WINS:DSound] CreateSoundBuffer: all {d} buffers are in use; refused\n", .{POOL_MAX});
@@ -1249,6 +1258,11 @@ fn devCreateSoundBuffer(p: *anyopaque, desc: ?*DSBUFFERDESC, out: ?*?*anyopaque,
     };
     logFormatOnce(d);
     const hr = bufAlloc(slot, d);
+    if (d.lpwfxFormat) |f| {
+        std.debug.print("[WINS:DSound] CreateSoundBuffer flags=0x{x} bytes={d} fmt={d}bit {d}ch {d}Hz -> hr=0x{x}\n", .{ d.dwFlags, d.dwBufferBytes, f.wBitsPerSample, f.nChannels, f.nSamplesPerSec, @as(u32, @bitCast(hr)) });
+    } else {
+        std.debug.print("[WINS:DSound] CreateSoundBuffer flags=0x{x} bytes={d} (no fmt) -> hr=0x{x}\n", .{ d.dwFlags, d.dwBufferBytes, @as(u32, @bitCast(hr)) });
+    }
     init3D(slot);
     initNotify(slot);
     if (hr != S_OK) {

@@ -1440,7 +1440,157 @@ fn CharUpperW(str: ?[*]u16) callconv(W) ?[*]u16 {
     return s;
 }
 
+/// USER32: the console-safe window queries the 1998-era Win32 programs call.
+/// There is no real window surface behind these yet, so they answer the shape
+/// the guest expects (an empty update region, a previous cursor) without
+/// pretending a repaint happened.
+fn GetUpdateRect(hwnd: usize, lpRect: ?*[4]i32, bErase: i32) callconv(W) i32 {
+    _ = hwnd;
+    _ = bErase;
+    if (lpRect) |r| {
+        r[0] = 0;
+        r[1] = 0;
+        r[2] = 0;
+        r[3] = 0;
+    }
+    return 0;
+}
+
+fn SetCursor(hCursor: usize) callconv(W) usize {
+    _ = hCursor;
+    // Previous cursor; the guest only stores it to restore later.
+    return 1;
+}
+
+fn putUint(tmp: *[64]u8, value_in: u64, base: u8, upper: bool) usize {
+    const digits = if (upper) "0123456789ABCDEF" else "0123456789abcdef";
+    var value = value_in;
+    var i: usize = tmp.len;
+    if (value == 0) {
+        tmp[0] = '0';
+        return 1;
+    }
+    while (value != 0) : (value /= base) {
+        i -= 1;
+        tmp[i] = digits[@intCast(value % base)];
+    }
+    const n = tmp.len - i;
+    std.mem.copyForwards(u8, tmp[0..n], tmp[i..]);
+    return n;
+}
+
+/// USER32!wsprintfA — Borland's CRT-less formatter, so the guest does not bring
+/// a printf. Supports the conversions these programs actually pass: %d %i %u
+/// %x %X %c %s %%, with the optional `l`/`h` modifier, a width and zero-pad.
+/// Unknown conversions are copied through verbatim instead of guessing.
+fn wsprintfA(buf: ?[*]u8, fmt: ?[*:0]const u8, ...) callconv(.c) c_int {
+    const out = buf orelse return 0;
+    const f = fmt orelse return 0;
+    var ap = @cVaStart();
+    defer @cVaEnd(&ap);
+    var o: usize = 0;
+    var i: usize = 0;
+    while (f[i] != 0) {
+        if (f[i] != '%') {
+            out[o] = f[i];
+            o += 1;
+            i += 1;
+            continue;
+        }
+        i += 1;
+        if (f[i] == '%') {
+            out[o] = '%';
+            o += 1;
+            i += 1;
+            continue;
+        }
+        var width: usize = 0;
+        var zero_pad = false;
+        if (f[i] == '0') {
+            zero_pad = true;
+            i += 1;
+        }
+        while (f[i] >= '0' and f[i] <= '9') : (i += 1) width = width * 10 + (f[i] - '0');
+        var is_long = false;
+        while (f[i] == 'l' or f[i] == 'h') : (i += 1) {
+            if (f[i] == 'l') is_long = true;
+        }
+        const spec = f[i];
+        var tmp: [64]u8 = undefined;
+        var field: [96]u8 = undefined;
+        var flen: usize = 0;
+        switch (spec) {
+            'd', 'i' => {
+                const v: i64 = if (is_long) @as(i64, @cVaArg(&ap, c_long)) else @as(i64, @cVaArg(&ap, c_int));
+                if (v < 0) {
+                    const mag: u64 = @intCast(-v);
+                    flen = putUint(&tmp, mag, 10, false);
+                    std.mem.copyBackwards(u8, field[1 .. 1 + flen], tmp[0..flen]);
+                    field[0] = '-';
+                    flen += 1;
+                } else {
+                    flen = putUint(&tmp, @intCast(v), 10, false);
+                    @memcpy(field[0..flen], tmp[0..flen]);
+                }
+            },
+            'u' => {
+                const v: u64 = if (is_long) @as(u64, @intCast(@cVaArg(&ap, c_ulong))) else @as(u64, @intCast(@cVaArg(&ap, c_uint)));
+                flen = putUint(&tmp, v, 10, false);
+                @memcpy(field[0..flen], tmp[0..flen]);
+            },
+            'x', 'X' => {
+                const v: u64 = if (is_long) @as(u64, @intCast(@cVaArg(&ap, c_ulong))) else @as(u64, @intCast(@cVaArg(&ap, c_uint)));
+                flen = putUint(&tmp, v, 16, spec == 'X');
+                @memcpy(field[0..flen], tmp[0..flen]);
+            },
+            'c' => {
+                const v: c_int = @cVaArg(&ap, c_int);
+                field[0] = @intCast(@as(u32, @bitCast(v)) & 0xFF);
+                flen = 1;
+            },
+            's' => {
+                const s: ?[*:0]const u8 = @cVaArg(&ap, ?[*:0]const u8);
+                if (s) |p| {
+                    const sl = std.mem.sliceTo(p, 0);
+                    const take = @min(sl.len, field.len);
+                    @memcpy(field[0..take], sl[0..take]);
+                    flen = take;
+                } else {
+                    @memcpy(field[0..6], "(null)");
+                    flen = 6;
+                }
+            },
+            else => {
+                out[o] = '%';
+                o += 1;
+                if (spec != 0) {
+                    out[o] = spec;
+                    o += 1;
+                    i += 1;
+                }
+                continue;
+            },
+        }
+        i += 1;
+        if (width > flen) {
+            const pad = width - flen;
+            var k: usize = 0;
+            while (k < pad) : (k += 1) {
+                out[o] = if (zero_pad) '0' else ' ';
+                o += 1;
+            }
+        }
+        @memcpy(out[o .. o + flen], field[0..flen]);
+        o += flen;
+    }
+    out[o] = 0;
+    return @intCast(o);
+}
+
 pub fn lookupUser32Console(name: []const u8) ?usize {
+    if (std.mem.eql(u8, name, "GetUpdateRect")) return @intFromPtr(&GetUpdateRect);
+    if (std.mem.eql(u8, name, "SetCursor")) return @intFromPtr(&SetCursor);
+    if (std.mem.eql(u8, name, "wsprintfA")) return @intFromPtr(&wsprintfA);
     if (std.mem.eql(u8, name, "DispatchMessageA")) return @intFromPtr(&DispatchMessageA);
     if (std.mem.eql(u8, name, "TranslateMessage")) return @intFromPtr(&TranslateMessage);
     if (std.mem.eql(u8, name, "PeekMessageA")) return @intFromPtr(&PeekMessageA);
