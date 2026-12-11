@@ -154,7 +154,14 @@ pub fn kqueueCreate() c_int {
         return -1;
     }
     inst.fd = @intCast(s);
-    const efd = linux.eventfd(0, 0);
+    // EFD_NONBLOCK is load-bearing: kevent()'s marker drain reads this fd
+    // after epoll handed the same wake to a second concurrent netpoll call.
+    // Level-triggered epoll broadcasts one NOTE_TRIGGER to EVERY waiting
+    // kevent; the first drain consumes the counter, and a blocking eventfd
+    // would park the second drain forever (LOST-DELIVERY hang: wchan
+    // do_wait_intr_irq, eventfd-count 0, no thread left in ep_poll, hunter
+    // go-netpoll 2026-12-11). A losing drain must fail fast with EAGAIN.
+    const efd = linux.eventfd(0, linux.EFD.NONBLOCK);
     const es: isize = @bitCast(efd);
     if (es < 0) {
         _ = linux.close(inst.fd);
