@@ -13,10 +13,12 @@
 # "[kevent] ... udata=0x0" line in loader stderr fails the case regardless
 # of guest exit code. Zero poison-emissions is an invariant, not luck.
 #
-# Profiles:
-#   pr     light, per-PR. Fast; strong enough to catch a resurrected
-#          kqueue-tombstone regression.
-#   night  heavy nightly. Same table, more iters per axis cell.
+# Profiles (iters per roadmap spec: light ~200 runs in the per-PR gate,
+# heavy nightly at the 600-run cadence validated at ab3b6ce; measured
+# ~0.22 s/run on the dev machine):
+#   pr     67 iters x 3 axis cells = 201 runs. Fast; strong enough to
+#          catch a resurrected kqueue-tombstone regression.
+#   night  200 iters x 3 axis cells = 600 runs. Same table, heavy.
 #
 # Usage: tools/hunter.sh [pr|night]        (default: pr)
 # Exit:  0 all-green · 1 counterexample · 2 misuse/vacuous pass on night
@@ -59,8 +61,8 @@ skip_case() { echo "SKIP  $*"; skip=$((skip + 1)); }
 # (ECONNREFUSED/ENOENT). Built once into zig-out/hunter-fixtures (rebuilds
 # only when the fixture source changes; go build is cached).
 case_go_netpoll() {
-    local label=go-netpoll iters=5 axis="GOMAXPROCS=2,4,8"
-    [ "$PROFILE" = night ] && iters=30
+    local label=go-netpoll iters=67 axis="GOMAXPROCS=2,4,8"
+    [ "$PROFILE" = night ] && iters=200
 
     if ! command -v go >/dev/null 2>&1; then
         skip_case "$label: no go toolchain (fixture builds on the dev machine)"
