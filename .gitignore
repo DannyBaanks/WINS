@@ -47,3 +47,4 @@ native/probe/
 
 # Output of native/testdata/profile_probe.c, which writes probe.ini where it runs
 probe.ini
+/.isymcp-duet
