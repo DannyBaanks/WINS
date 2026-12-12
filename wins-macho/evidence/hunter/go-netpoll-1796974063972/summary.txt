@@ -1,0 +1,1 @@
+case=go-netpoll cells=3 runs=90 ok=90 mismatch=0 crash=0 hang=0 poison=0 overflow=0 verdict=PASS
