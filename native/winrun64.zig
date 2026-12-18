@@ -34,6 +34,8 @@ const threads = @import("winrun_threads.zig");
 const seh64 = @import("winrun_seh64.zig");
 const k32 = @import("winrun_kernel32.zig");
 const steam64 = @import("winrun_steam64.zig");
+const ntdll64 = @import("winrun_ntdll64.zig");
+const proc64 = @import("winrun_proc64.zig");
 
 const W: std.builtin.CallingConvention = .{ .x86_64_win = .{} };
 
@@ -133,7 +135,7 @@ var g_ld_lock: std.atomic.Mutex = .unlocked;
 
 const system_dlls = [_][]const u8{
     "kernel32.dll", "kernelbase.dll", "ntdll.dll",    "user32.dll",   "gdi32.dll",    "advapi32.dll",
-    "ws2_32.dll",   "wsock32.dll",    "mswsock.dll",  "crypt32.dll",  "bcrypt.dll",   "ncrypt.dll",
+    "ws2_32.dll",   "wsock32.dll",    "mswsock.dll",  "crypt32.dll",  "bcrypt.dll",   "bcryptprimitives.dll", "ncrypt.dll",
     "ole32.dll",    "oleaut32.dll",   "shell32.dll",  "shlwapi.dll",  "iphlpapi.dll", "winhttp.dll",
     "dbghelp.dll",  "winmm.dll",      "powrprof.dll", "propsys.dll",  "ucrtbase.dll", "msvcrt.dll",
     "dsound.dll",
@@ -459,13 +461,25 @@ fn GetModuleFileNameW(h: usize, buf: ?[*]u16, n: u32) callconv(W) u32 {
         setLastError(ERROR_MOD_NOT_FOUND);
         return 0;
     };
-    const prefix = if (host_path.len >= 2 and host_path[1] == ':') "" else if (std.mem.startsWith(u8, host_path, "/")) "Z:" else "Z:\\";
-    const total = prefix.len + host_path.len;
+    var abs_buf: [2048]u8 = undefined;
+    const resolved_path: []const u8 = if ((host_path.len >= 2 and host_path[1] == ':') or std.mem.startsWith(u8, host_path, "/"))
+        host_path
+    else blk: {
+        var cwd_buf: [1024]u8 = undefined;
+        const rc = linux.getcwd(&cwd_buf, cwd_buf.len);
+        if (linux.errno(rc) == .SUCCESS) {
+            const cwd = std.mem.sliceTo(&cwd_buf, 0);
+            break :blk std.fmt.bufPrint(&abs_buf, "{s}/{s}", .{ cwd, host_path }) catch host_path;
+        }
+        break :blk host_path;
+    };
+    const prefix = if (resolved_path.len >= 2 and resolved_path[1] == ':') "" else if (std.mem.startsWith(u8, resolved_path, "/")) "Z:" else "Z:\\";
+    const total = prefix.len + resolved_path.len;
     if (buf == null or n == 0) return @intCast(total + 1);
     const max_copy = @min(total, n - 1);
     var i: usize = 0;
     while (i < max_copy) : (i += 1) {
-        const ch = if (i < prefix.len) prefix[i] else host_path[i - prefix.len];
+        const ch = if (i < prefix.len) prefix[i] else resolved_path[i - prefix.len];
         buf.?[i] = if (ch == '/') '\\' else ch;
     }
     buf.?[max_copy] = 0;
@@ -517,6 +531,24 @@ fn winReadFile(h: usize, buf: ?[*]u8, n: u32, read_out: ?*u32, ov_raw: ?*WinOver
         if (read_out) |r| r.* = 0;
         return 1;
     }
+    const pipe_like = proc64.isPipeOrSocket(fd);
+    if (pipe_like and ov_raw != null) {
+        return proc64.readFileOverlappedPipe(fd, buf.?, n, read_out, @ptrCast(ov_raw.?));
+    }
+    if (pipe_like) {
+        while (true) {
+            const rc = linux.read(fd, buf.?, n);
+            const e = linux.errno(rc);
+            if (e == .INTR) continue;
+            if (e != .SUCCESS) {
+                if (read_out) |r| r.* = 0;
+                setLastError(if (e == .PIPE or e == .CONNRESET) 109 else k32.win32ErrorFromErrno(e));
+                return 0;
+            }
+            if (read_out) |r| r.* = @intCast(rc);
+            return 1;
+        }
+    }
     var done: usize = 0;
     const off_opt: ?i64 = if (ov_raw) |ov| @bitCast((@as(u64, ov.OffsetHigh) << 32) | ov.Offset) else null;
     while (done < n) {
@@ -556,7 +588,8 @@ fn winWriteFile(h: usize, buf: ?[*]const u8, n: u32, written_out: ?*u32, ov_raw:
         return 0;
     };
     var done: usize = 0;
-    const off_opt: ?i64 = if (ov_raw) |ov| @bitCast((@as(u64, ov.OffsetHigh) << 32) | ov.Offset) else null;
+    const pipe_like = proc64.isPipeOrSocket(fd);
+    const off_opt: ?i64 = if (!pipe_like and ov_raw != null) @bitCast((@as(u64, ov_raw.?.OffsetHigh) << 32) | ov_raw.?.Offset) else null;
     while (done < n) {
         const rc = if (off_opt) |base_off|
             linux.pwrite(fd, buf.? + done, n - done, @intCast(base_off + @as(i64, @intCast(done))))
@@ -578,9 +611,15 @@ fn winWriteFile(h: usize, buf: ?[*]const u8, n: u32, written_out: ?*u32, ov_raw:
 }
 
 fn winCloseHandle(h: usize) callconv(W) i32 {
+    if (h == ntdll64.NAMED_PIPE_ROOT_HANDLE) return 1;
+    if (proc64.closeProcessHandle(h)) return 1;
     if (threads.isOurs(h)) return @intFromBool(threads.closeHandle(h));
     if (k32.closeMappingHandle(h)) return 1;
-    if (h >= 0x1003 and h < 0x5000) _ = linux.close(@intCast(h - 0x1000));
+    if (h >= 0x1003 and h < 0x5000) {
+        const fd: i32 = @intCast(h - 0x1000);
+        proc64.cancelAndWaitFd(fd);
+        _ = linux.close(fd);
+    }
     return 1;
 }
 
@@ -628,14 +667,25 @@ fn winDuplicateHandle(src_proc: usize, src_h: usize, tgt_proc: usize, tgt_h: ?*u
     _ = tgt_proc;
     _ = access;
     _ = inherit;
-    _ = options;
     const out = tgt_h orelse return 0;
+    const close_source = (options & 0x00000001) != 0; // DUPLICATE_CLOSE_SOURCE
     if (src_h == ~@as(usize, 1)) {
         out.* = threads.dupCurrentThread();
         return if (out.* != 0) 1 else 0;
     }
+    if (fdForHandle(src_h)) |fd| {
+        const new_fd_rc = linux.dup(fd);
+        if (linux.errno(new_fd_rc) != .SUCCESS) {
+            setLastError(6); // ERROR_INVALID_HANDLE
+            return 0;
+        }
+        out.* = 0x1000 + @as(usize, @intCast(new_fd_rc));
+        if (close_source and src_h >= 0x1003 and src_h < 0x5000) _ = linux.close(fd);
+        return 1;
+    }
     const nh = threads.dupHandle(src_h);
     out.* = if (nh != 0) nh else src_h;
+    if (close_source and nh != 0) _ = threads.closeHandle(src_h);
     return 1;
 }
 fn winCreateEventW(sa: ?*anyopaque, manual: i32, initial: i32, name: ?[*:0]const u16) callconv(W) usize {
@@ -1266,9 +1316,19 @@ fn GetExitCodeProcess(process: usize, code: ?*u32) callconv(W) u32 {
         code.?.* = if (steam64.isSteamPidAlive(steam_process_handle_pid)) 259 else 0;
         return 1;
     }
+    if (code) |out| {
+        if (proc64.getExitCode(process, out)) return 1;
+    }
     const fallback = winrun.lookup("kernel32.dll", "GetExitCodeProcess") orelse return 0;
     const call: *const fn (usize, ?*u32) callconv(W) u32 = @ptrFromInt(fallback);
     return call(process, code);
+}
+
+fn winTerminateProcess(process: usize, exit_code: u32) callconv(W) i32 {
+    if (process == ~@as(usize, 0)) std.process.exit(@truncate(exit_code));
+    if (proc64.terminateProcess(process, exit_code)) return 1;
+    setLastError(6);
+    return 0;
 }
 
 fn RegOpenKeyExA(hKey: usize, subKey: ?[*:0]const u8, options: u32, desired: u32, result: ?*usize) callconv(W) i32 {
@@ -1366,6 +1426,12 @@ fn gapsResolve(lib: []const u8, sym: []const u8) ?usize {
     return winrun.lookup(shimLibrary(lib), sym);
 }
 
+fn winSetThreadDescription(h_thread: usize, desc: ?[*:0]const u16) callconv(W) i32 {
+    _ = h_thread;
+    _ = desc;
+    return 0; // S_OK (optional debugger thread-name hint)
+}
+
 fn registryOverride(lib: []const u8, sym: []const u8) ?usize {
     var b: [272]u8 = undefined;
     const key = moduleKey(&b, lib);
@@ -1378,9 +1444,20 @@ fn registryOverride(lib: []const u8, sym: []const u8) ?usize {
     if (std.mem.eql(u8, key, "kernel32.dll") or std.mem.eql(u8, key, "kernelbase.dll")) {
         if (std.mem.eql(u8, sym, "OpenProcess")) return @intFromPtr(&OpenProcess);
         if (std.mem.eql(u8, sym, "GetExitCodeProcess")) return @intFromPtr(&GetExitCodeProcess);
+        if (std.mem.eql(u8, sym, "CreateProcessW")) return @intFromPtr(&proc64.CreateProcessW);
+        if (std.mem.eql(u8, sym, "TerminateProcess")) return @intFromPtr(&winTerminateProcess);
+        if (std.mem.eql(u8, sym, "ReadFileEx")) return @intFromPtr(&proc64.ReadFileEx);
+        if (std.mem.eql(u8, sym, "WriteFileEx")) return @intFromPtr(&proc64.WriteFileEx);
+        if (std.mem.eql(u8, sym, "GetOverlappedResult")) return @intFromPtr(&proc64.GetOverlappedResult);
+        if (std.mem.eql(u8, sym, "CancelIo")) return @intFromPtr(&proc64.CancelIo);
+        if (std.mem.eql(u8, sym, "CancelIoEx")) return @intFromPtr(&proc64.CancelIoEx);
+        if (std.mem.eql(u8, sym, "SetThreadDescription")) return @intFromPtr(&winSetThreadDescription);
+    }
+    if (std.mem.eql(u8, key, "bcryptprimitives.dll")) {
+        if (std.mem.eql(u8, sym, "ProcessPrng")) return @intFromPtr(&proc64.ProcessPrng);
     }
     if (std.mem.eql(u8, key, "ntdll.dll")) {
-        if (@import("winrun_ntdll64.zig").lookup(sym)) |a| return a;
+        if (ntdll64.lookup(sym)) |a| return a;
     }
     if (std.mem.eql(u8, key, "d3dcompiler_43.dll") or std.mem.eql(u8, key, "d3dcompiler_47.dll") or std.mem.eql(u8, key, "d3dcompiler.dll")) {
         // Real ID3DBlob / ID3D11ShaderReflection (winrun_directx only had NULL stubs).
@@ -2755,6 +2832,8 @@ pub fn main(init: std.process.Init) !void {
     g_ld = &ld;
     gaps64.set_last_error = &gapsSetLastError;
     gaps64.resolve = &gapsResolve;
+    proc64.set_last_error = &gapsSetLastError;
+    ntdll64.set_event_hook = &threads.setEvent;
     steam64.setIo(ld.io);
     if (winrun.lookup("kernel32.dll", "SetLastError")) |f| @import("winload64_sync.zig").set_last_error = @ptrFromInt(f);
     const root_idx = ld.map(root.?);
@@ -2770,8 +2849,10 @@ pub fn main(init: std.process.Init) !void {
 
     var pdata: usize = 0;
     for (ld.images.items) |im| pdata += im.pdata_entries;
-    std.debug.print("winload64: READY images={d} imports={d} tls_slots={d} delay_traps={d} pdata={d}\n", .{ ld.images.items.len, ld.n_imports, ld.n_tls, n_traps, pdata });
-    for (ld.images.items) |im| std.debug.print("  {s} base=0x{x} tls={?d} tls_callbacks={d} entry=0x{x}\n", .{ im.name, im.base, im.tls_index, im.tls_cb_rvas.items.len, im.entry_rva });
+    if (std.c.getenv("WINS_QUIET") == null) {
+        std.debug.print("winload64: READY images={d} imports={d} tls_slots={d} delay_traps={d} pdata={d}\n", .{ ld.images.items.len, ld.n_imports, ld.n_tls, n_traps, pdata });
+        for (ld.images.items) |im| std.debug.print("  {s} base=0x{x} tls={?d} tls_callbacks={d} entry=0x{x}\n", .{ im.name, im.base, im.tls_index, im.tls_cb_rvas.items.len, im.entry_rva });
+    }
     if (check_only) std.process.exit(0);
 
     ld.protectAll();
@@ -2827,6 +2908,7 @@ pub fn main(init: std.process.Init) !void {
     for (ld.images.items) |im| seh64.addExceptionTable(im.base, im.img.len, im.dirs[3].rva, im.dirs[3].size);
     crt.setArgs(target_args.items);
     k32.setCommandLine(target_args.items);
+    k32.seedHostEnv(init.environ_map);
 
     installCrashReport(ld.images.items);
     wpInstall(ld.images.items[root_idx].base);

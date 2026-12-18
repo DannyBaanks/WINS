@@ -45,9 +45,18 @@ pub const MAXIMUM_WAIT_OBJECTS = 64;
 pub const StartFn = *const fn (?*anyopaque) callconv(W) u32;
 pub const ApcFn = *const fn (usize) callconv(W) void;
 pub const TimerApcFn = *const fn (?*anyopaque, u32, u32) callconv(W) void;
+pub const IoApcFn = *const fn (u32, u32, ?*anyopaque) callconv(W) void;
 pub const Kind = enum { event, semaphore, mutex, thread, timer, completion_port };
 
-const Apc = struct { next: ?*Apc = null, callback: ?ApcFn = null, timer_callback: ?TimerApcFn = null, data: usize, time_low: u32 = 0, time_high: u32 = 0 };
+const Apc = struct {
+    next: ?*Apc = null,
+    callback: ?ApcFn = null,
+    timer_callback: ?TimerApcFn = null,
+    io_callback: ?IoApcFn = null,
+    data: usize,
+    time_low: u32 = 0,
+    time_high: u32 = 0,
+};
 
 pub const Object = struct {
     kind: Kind,
@@ -627,6 +636,32 @@ pub fn queueUserApc(callback: ?*anyopaque, h: usize, data: usize) bool {
     return true;
 }
 
+/// Queue an I/O completion routine (ReadFileEx / WriteFileEx) on a target thread.
+/// Delivered on the target thread's next alertable wait (SleepEx/WaitFor*Ex).
+pub fn queueIoApc(callback: ?*anyopaque, h: usize, err_code: u32, bytes_transferred: u32, overlapped: ?*anyopaque) bool {
+    const raw = callback orelse return false;
+    const apc = std.heap.c_allocator.create(Apc) catch return false;
+    apc.* = .{
+        .io_callback = @ptrCast(@alignCast(raw)),
+        .data = @intFromPtr(overlapped),
+        .time_low = err_code,
+        .time_high = bytes_transferred,
+    };
+    lock();
+    const o = if (h == ~@as(usize, 1)) registerCurrentLocked() else find(h);
+    if (o == null or o.?.kind != .thread or o.?.finished) {
+        unlock();
+        std.heap.c_allocator.destroy(apc);
+        return false;
+    }
+    const thread = o.?;
+    if (thread.apc_tail) |tail| tail.next = apc else thread.apc_head = apc;
+    thread.apc_tail = apc;
+    wake();
+    unlock();
+    return true;
+}
+
 /// g_mu is held. Call guest APCs with g_mu released, draining callbacks added
 /// by callbacks as well. Only callbacks belonging to the current thread run.
 fn runApcsLocked() bool {
@@ -636,7 +671,13 @@ fn runApcsLocked() bool {
         current.apc_head = apc.next;
         if (current.apc_head == null) current.apc_tail = null;
         unlock();
-        if (apc.callback) |callback| callback(apc.data) else if (apc.timer_callback) |callback| callback(@ptrFromInt(apc.data), apc.time_low, apc.time_high);
+        if (apc.callback) |callback| {
+            callback(apc.data);
+        } else if (apc.timer_callback) |callback| {
+            callback(@ptrFromInt(apc.data), apc.time_low, apc.time_high);
+        } else if (apc.io_callback) |callback| {
+            callback(apc.time_low, apc.time_high, if (apc.data != 0) @ptrFromInt(apc.data) else null);
+        }
         std.heap.c_allocator.destroy(apc);
         lock();
         ran = true;

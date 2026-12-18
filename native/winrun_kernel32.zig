@@ -1337,7 +1337,7 @@ fn unlockEnv() void { env_lock.store(0, .release); }
 fn envNameEq(a: []const u8, b: []const u8) bool { return std.ascii.eqlIgnoreCase(a, b); }
 fn setEnvValue(name: []const u8, value: ?[]const u8) bool {
     if (name.len == 0 or std.mem.indexOfScalar(u8, name, '=') != null) { setLastError(87); return false; }
-    if (name.len > 512 or (if (value) |v| v.len > 1023 else false)) { setLastError(203); return false; }
+    if (name.len > 512 or (if (value) |v| v.len > 4095 else false)) { setLastError(203); return false; }
     lockEnv(); defer unlockEnv();
     const alloc = std.heap.page_allocator;
     for (env_entries.items) |*e| if (envNameEq(e.name, name)) {
@@ -1347,12 +1347,56 @@ fn setEnvValue(name: []const u8, value: ?[]const u8) bool {
     env_entries.append(alloc, .{ .name = alloc.dupe(u8, name) catch { setLastError(8); return false; }, .value = if (value) |v| alloc.dupe(u8, v) catch { setLastError(8); return false; } else null }) catch { setLastError(8); return false; };
     return true;
 }
+
+/// Seed the Win32 environment block from the host Linux environment.
+/// Converts Linux PATH (`/a:/b`) to Windows format (`Z:\a;Z:\b`) so Windows
+/// callers (e.g. Rust's std::process::Command) can locate host binaries.
+pub fn seedHostEnv(env_map: *const std.process.Environ.Map) void {
+    var it = env_map.iterator();
+    while (it.next()) |entry| {
+        const k = entry.key_ptr.*;
+        const v = entry.value_ptr.*;
+        if (std.ascii.eqlIgnoreCase(k, "PATH")) {
+            var wpath: [4095]u8 = undefined;
+            var pos: usize = 0;
+            // If already Windows-formatted (contains ';'), keep verbatim.
+            if (std.mem.indexOfScalar(u8, v, ';') != null) {
+                const n = @min(v.len, wpath.len);
+                @memcpy(wpath[0..n], v[0..n]);
+                pos = n;
+            } else {
+                var parts = std.mem.splitScalar(u8, v, ':');
+                while (parts.next()) |dir| {
+                    if (dir.len == 0) continue;
+                    const sep_need: usize = if (pos > 0) 1 else 0;
+                    const pref: []const u8 = if (dir[0] == '/') "Z:" else "";
+                    if (pos + sep_need + pref.len + dir.len >= wpath.len) break;
+                    if (pos > 0) {
+                        wpath[pos] = ';';
+                        pos += 1;
+                    }
+                    @memcpy(wpath[pos..][0..pref.len], pref);
+                    pos += pref.len;
+                    for (dir) |ch| {
+                        wpath[pos] = if (ch == '/') '\\' else ch;
+                        pos += 1;
+                    }
+                }
+            }
+            _ = setEnvValue("PATH", wpath[0..pos]);
+        } else {
+            _ = setEnvValue(k, v);
+        }
+    }
+}
+
 fn getEnvA(name: []const u8, buf: ?[*]u8, size: u32) u32 {
     lockEnv(); defer unlockEnv();
     for (env_entries.items) |e| if (e.value) |v| if (envNameEq(e.name, name)) {
         if (buf == null or size <= v.len) return @intCast(v.len + 1);
         @memcpy(buf.?[0..v.len], v); buf.?[v.len] = 0; return @intCast(v.len);
     };
+    setLastError(203); // ERROR_ENVVAR_NOT_FOUND
     return 0;
 }
 fn rebuildEnvironmentBlocks() void {
@@ -1361,9 +1405,10 @@ fn rebuildEnvironmentBlocks() void {
     var at: usize = 0;
     for (env_entries.items) |e| if (e.value) |v| {
         if (at + e.name.len + v.len + 1 >= env_block_w.len - 2) break;
-        var text: [1536]u8 = undefined;
+        var text: [4608]u8 = undefined;
+        if (e.name.len + 1 + v.len > text.len) continue;
         @memcpy(text[0..e.name.len], e.name); text[e.name.len] = '='; @memcpy(text[e.name.len + 1 ..][0..v.len], v);
-        const n = std.unicode.utf8ToUtf16Le(env_block_w[at .. env_block_w.len - 2 - at], text[0 .. e.name.len + v.len + 1]) catch continue;
+        const n = std.unicode.utf8ToUtf16Le(env_block_w[at .. env_block_w.len - 2], text[0 .. e.name.len + v.len + 1]) catch continue;
         at += n; if (at + 1 >= env_block_w.len) break; env_block_w[at] = 0; at += 1;
     };
 }
@@ -1548,6 +1593,12 @@ pub fn translateWinPath(raw_utf8: []const u8, out: *[1024]u8) ?[:0]const u8 {
         s = s[4..];
     }
     if (s.len == 0) return null;
+    if (std.ascii.eqlIgnoreCase(s, "NUL")) {
+        const dn = "/dev/null";
+        @memcpy(out[0..dn.len], dn);
+        out[dn.len] = 0;
+        return out[0..dn.len :0];
+    }
 
     var pos: usize = 0;
     const append = struct {
@@ -1870,8 +1921,28 @@ fn SetFileAttributesW(name: ?[*:0]const u16, attr: u32) callconv(W) u32 {
 fn statHostPath(host_path: [:0]const u8) ?u32 {
     var stx: linux.Statx = undefined;
     const rc = linux.statx(linux.AT.FDCWD, host_path.ptr, 0, .{ .TYPE = true }, &stx);
-    if (linux.errno(rc) != .SUCCESS) return null;
-    return if ((stx.mode & linux.S.IFMT) == linux.S.IFDIR) 0x00000010 else 0x00000080;
+    if (linux.errno(rc) == .SUCCESS) {
+        return if ((stx.mode & linux.S.IFMT) == linux.S.IFDIR) 0x00000010 else 0x00000080;
+    }
+    // Windows runtimes (e.g. Rust's resolve_exe) append `.exe` when probing PATH
+    // or explicit commands. If `<path>.exe` is absent on Linux, recognize a real
+    // executable regular file at `<path>` so CreateProcessW can launch it natively.
+    if (host_path.len > 4 and std.ascii.eqlIgnoreCase(host_path[host_path.len - 4 ..], ".exe")) {
+        var stripped: [1024]u8 = undefined;
+        const slen = host_path.len - 4;
+        if (slen < stripped.len) {
+            @memcpy(stripped[0..slen], host_path[0..slen]);
+            stripped[slen] = 0;
+            const z: [*:0]const u8 = @ptrCast(&stripped);
+            if (linux.errno(linux.statx(linux.AT.FDCWD, z, 0, .{ .TYPE = true }, &stx)) == .SUCCESS and
+                (stx.mode & linux.S.IFMT) == linux.S.IFREG and
+                linux.errno(linux.access(z, 1)) == .SUCCESS)
+            {
+                return 0x00000080; // FILE_ATTRIBUTE_NORMAL
+            }
+        }
+    }
+    return null;
 }
 
 pub fn queryWinPathAttrsW(name: ?[*:0]const u16) u32 {
@@ -2042,15 +2113,76 @@ fn CreateDirectoryW(path: ?[*:0]const u16, sa: ?*anyopaque) callconv(W) u32 {
 }
 
 fn GetFullPathNameW(file: ?[*:0]const u16, n: u32, buf: ?[*]u16, file_part: ?*?[*]u16) callconv(W) u32 {
-    if (file == null) return 0;
-    var len: usize = 0;
-    while (file.?[len] != 0) : (len += 1) {}
-    if (buf != null and n > len) {
-        for (0..len) |i| buf.?[i] = file.?[i];
-        buf.?[len] = 0;
-        if (file_part) |fp| fp.* = buf;
+    const f = file orelse return 0;
+    var utf8_in: [1024]u8 = undefined;
+    const in_len = std.unicode.utf16LeToUtf8(&utf8_in, std.mem.span(f)) catch return 0;
+    const raw = utf8_in[0..in_len];
+
+    var combined: [1024]u8 = undefined;
+    var clen: usize = 0;
+    const is_abs = (raw.len >= 2 and raw[1] == ':') or
+        std.mem.startsWith(u8, raw, "\\\\") or
+        std.mem.startsWith(u8, raw, "//") or
+        (raw.len > 0 and (raw[0] == '\\' or raw[0] == '/'));
+    if (is_abs) {
+        if (raw.len > 0 and (raw[0] == '/' or (raw[0] == '\\' and (raw.len < 2 or raw[1] != '\\')))) {
+            if (clen + 2 < combined.len) {
+                combined[clen] = 'Z';
+                combined[clen + 1] = ':';
+                clen += 2;
+            }
+        }
+        for (raw) |ch| {
+            if (clen >= combined.len - 1) break;
+            combined[clen] = if (ch == '/') '\\' else ch;
+            clen += 1;
+        }
+    } else {
+        var cwd_buf: [1024]u8 = undefined;
+        const rc = linux.getcwd(&cwd_buf, cwd_buf.len);
+        const cwd = if (linux.errno(rc) == .SUCCESS) std.mem.sliceTo(&cwd_buf, 0) else "/";
+        const prefix = "Z:";
+        for (prefix) |ch| {
+            if (clen < combined.len - 1) {
+                combined[clen] = ch;
+                clen += 1;
+            }
+        }
+        for (cwd) |ch| {
+            if (clen >= combined.len - 1) break;
+            combined[clen] = if (ch == '/') '\\' else ch;
+            clen += 1;
+        }
+        if (clen > 0 and combined[clen - 1] != '\\' and clen < combined.len - 1) {
+            combined[clen] = '\\';
+            clen += 1;
+        }
+        for (raw) |ch| {
+            if (clen >= combined.len - 1) break;
+            combined[clen] = if (ch == '/') '\\' else ch;
+            clen += 1;
+        }
     }
-    return @intCast(len);
+
+    var wtmp: [1024]u16 = undefined;
+    const wlen = std.unicode.utf8ToUtf16Le(&wtmp, combined[0..clen]) catch return 0;
+    if (buf != null and n > wlen) {
+        @memcpy(buf.?[0..wlen], wtmp[0..wlen]);
+        buf.?[wlen] = 0;
+        if (file_part) |fp| {
+            var last_sep: ?usize = null;
+            for (0..wlen) |idx| {
+                if (wtmp[idx] == '\\') last_sep = idx;
+            }
+            if (last_sep) |sep| {
+                fp.* = if (sep + 1 < wlen) buf.? + sep + 1 else null;
+            } else {
+                fp.* = buf;
+            }
+        }
+        return @intCast(wlen);
+    }
+    return @intCast(wlen + 1);
 }
 
 fn GetFullPathNameA(file: ?[*:0]const u8, n: u32, buf: ?[*]u8, file_part: ?*?[*]u8) callconv(W) u32 {
@@ -2857,14 +2989,14 @@ fn GetEnvironmentVariableW(name: ?[*:0]const u16, buf: ?[*]u16, sz: u32) callcon
     var nb: [512]u8 = undefined;
     const nbytes = std.unicode.utf16LeToUtf8(&nb, std.mem.span(n)) catch { setLastError(87); return 0; };
     const ns = nb[0..nbytes];
-    var val: [1024]u8 = undefined;
+    var val: [4096]u8 = undefined;
     const len = getEnvA(ns, &val, val.len);
     if (len == 0) return 0;
     const need = len + 1;
     if (buf == null or sz < need) return need;
     const written = std.unicode.utf8ToUtf16Le(buf.?[0 .. sz - 1], val[0..len]) catch { setLastError(87); return 0; };
     buf.?[written] = 0;
-    return len;
+    return @intCast(written);
 }
 
 fn SetEnvironmentVariableA(name: ?[*:0]const u8, val: ?[*:0]const u8) callconv(W) u32 {
@@ -3537,6 +3669,18 @@ test "environment A/W setters and getters share process state" {
     try std.testing.expectEqual(@as(u32, 0), GetEnvironmentVariableA(name_a, &out_a, out_a.len));
 }
 
+test "CompareStringOrdinal and CompareStringEx order strings and respect case flag" {
+    const a = [_:0]u16{ 'H', 'O', 'M', 'E' };
+    const b = [_:0]u16{ 'h', 'o', 'm', 'e' };
+    const c = [_:0]u16{ 'P', 'A', 'T', 'H' };
+    try std.testing.expectEqual(@as(i32, 2), CompareStringOrdinal(&a, 4, &b, 4, 1));
+    try std.testing.expectEqual(@as(i32, 1), CompareStringOrdinal(&a, 4, &b, 4, 0));
+    try std.testing.expectEqual(@as(i32, 1), CompareStringOrdinal(&a, -1, &c, -1, 1));
+    try std.testing.expectEqual(@as(i32, 3), CompareStringOrdinal(&c, -1, &a, -1, 1));
+    try std.testing.expectEqual(@as(i32, 2), CompareStringEx(null, 1, &a, 4, &b, 4, null, null, 0));
+    try std.testing.expectEqual(@as(i32, 1), CompareStringEx(null, 0, &a, 4, &c, 4, null, null, 0));
+}
+
 test "process creation fails honestly, clears output, and process pseudo-handle remains active" {
     var pi: [2 * @sizeOf(usize) + 8]u8 = [_]u8{0xAA} ** (2 * @sizeOf(usize) + 8);
     const app = [_:0]u16{'Z',':','\\','n','o','-','s','u','c','h','.','e','x','e'};
@@ -3848,11 +3992,56 @@ fn lstrcpynA(lpString1: ?[*:0]u8, lpString2: ?[*:0]const u8, iMaxLength: i32) ca
 }
 
 fn GetFinalPathNameByHandleW(hFile: usize, lpszFilePath: ?[*:0]u16, cchFilePath: u32, dwFlags: u32) callconv(W) u32 {
-    _ = hFile; _ = dwFlags;
-    if (lpszFilePath) |s| {
-        if (cchFilePath > 0) s[0] = 0;
+    const fd = fdFromHandle(hFile) orelse {
+        setLastError(6); // ERROR_INVALID_HANDLE
+        return 0;
+    };
+    var proc_path: [64]u8 = undefined;
+    const proc_z = std.fmt.bufPrintSentinel(&proc_path, "/proc/self/fd/{d}", .{fd}, 0) catch {
+        setLastError(87);
+        return 0;
+    };
+    var link_buf: [1024]u8 = undefined;
+    const rc = linux.readlink(proc_z.ptr, &link_buf, link_buf.len - 1);
+    if (linux.errno(rc) != .SUCCESS) {
+        setLastError(win32ErrorFromErrno(linux.errno(rc)));
+        return 0;
     }
-    return 0;
+    const target = link_buf[0..rc];
+    if (target.len == 0 or target[0] != '/') {
+        setLastError(1); // not a filesystem path (e.g. pipe:[...])
+        return 0;
+    }
+
+    // VOLUME_NAME_NONE = 0x4 -> "\home\..."; default VOLUME_NAME_DOS = 0x0 -> "\\?\Z:\home\..."
+    var win_utf8: [1200]u8 = undefined;
+    var pos: usize = 0;
+    const vol_mode = dwFlags & 0x0F;
+    const prefix: []const u8 = switch (vol_mode) {
+        0x4 => "", // VOLUME_NAME_NONE
+        0x2 => "\\Device\\HarddiskVolume1", // VOLUME_NAME_NT
+        else => "\\\\?\\Z:", // VOLUME_NAME_DOS / default
+    };
+    @memcpy(win_utf8[0..prefix.len], prefix);
+    pos = prefix.len;
+    for (target) |ch| {
+        if (pos >= win_utf8.len) break;
+        win_utf8[pos] = if (ch == '/') '\\' else ch;
+        pos += 1;
+    }
+
+    var wbuf: [1200]u16 = undefined;
+    const wlen = std.unicode.utf8ToUtf16Le(&wbuf, win_utf8[0..pos]) catch {
+        setLastError(87);
+        return 0;
+    };
+    if (lpszFilePath == null or cchFilePath <= wlen) {
+        setLastError(122); // ERROR_INSUFFICIENT_BUFFER
+        return @intCast(wlen + 1); // Windows returns required size INCLUDING NUL when buffer too small
+    }
+    @memcpy(lpszFilePath.?[0..wlen], wbuf[0..wlen]);
+    lpszFilePath.?[wlen] = 0;
+    return @intCast(wlen); // Windows returns chars written EXCLUDING NUL on success
 }
 
 fn FindFirstStreamW(lpFileName: ?[*:0]const u16, InfoLevel: u32, lpFindStreamData: ?*anyopaque, dwFlags: u32) callconv(W) usize {
@@ -4074,14 +4263,55 @@ fn CopyFileExW(lpExistingFileName: ?[*:0]const u16, lpNewFileName: ?[*:0]const u
     return 1;
 }
 
-fn CompareStringOrdinal(lpString1: ?*const u16, cchCount1: i32, lpString2: ?*const u16, cchCount2: i32, bIgnoreCase: i32) callconv(W) i32 {
-    _ = lpString1; _ = cchCount1; _ = lpString2; _ = cchCount2; _ = bIgnoreCase;
-    return 2;
+fn foldWideUpper(ch: u16) u16 {
+    if (ch >= 'a' and ch <= 'z') return ch - 32;
+    return ch;
 }
 
-fn CompareStringEx(lpLocaleName: ?[*:0]const u16, dwCmpFlags: u32, lpString1: ?*const u16, cchCount1: i32, lpString2: ?*const u16, cchCount2: i32, lpVersionInformation: ?*anyopaque, lpReserved: ?*anyopaque, lParam: usize) callconv(W) i32 {
-    _ = lpLocaleName; _ = dwCmpFlags; _ = lpString1; _ = cchCount1; _ = lpString2; _ = cchCount2; _ = lpVersionInformation; _ = lpReserved; _ = lParam;
-    return 2;
+fn compareWideOrdinal(lp1: ?[*]const u16, cch1: i32, lp2: ?[*]const u16, cch2: i32, ignore_case: bool) i32 {
+    const p1 = lp1 orelse {
+        setLastError(87);
+        return 0;
+    };
+    const p2 = lp2 orelse {
+        setLastError(87);
+        return 0;
+    };
+    const len1: usize = if (cch1 >= 0) @intCast(cch1) else blk: {
+        var k: usize = 0;
+        while (p1[k] != 0) : (k += 1) {}
+        break :blk k;
+    };
+    const len2: usize = if (cch2 >= 0) @intCast(cch2) else blk: {
+        var k: usize = 0;
+        while (p2[k] != 0) : (k += 1) {}
+        break :blk k;
+    };
+    const common = @min(len1, len2);
+    for (0..common) |i| {
+        const a = if (ignore_case) foldWideUpper(p1[i]) else p1[i];
+        const b = if (ignore_case) foldWideUpper(p2[i]) else p2[i];
+        if (a < b) return 1; // CSTR_LESS_THAN
+        if (a > b) return 3; // CSTR_GREATER_THAN
+    }
+    if (len1 < len2) return 1;
+    if (len1 > len2) return 3;
+    return 2; // CSTR_EQUAL
+}
+
+fn CompareStringOrdinal(lpString1: ?[*]const u16, cchCount1: i32, lpString2: ?[*]const u16, cchCount2: i32, bIgnoreCase: i32) callconv(W) i32 {
+    return compareWideOrdinal(lpString1, cchCount1, lpString2, cchCount2, bIgnoreCase != 0);
+}
+
+fn CompareStringEx(lpLocaleName: ?[*:0]const u16, dwCmpFlags: u32, lpString1: ?[*]const u16, cchCount1: i32, lpString2: ?[*]const u16, cchCount2: i32, lpVersionInformation: ?*anyopaque, lpReserved: ?*anyopaque, lParam: usize) callconv(W) i32 {
+    _ = lpLocaleName;
+    _ = lpVersionInformation;
+    _ = lpReserved;
+    _ = lParam;
+    const NORM_IGNORECASE: u32 = 0x00000001;
+    const LINGUISTIC_IGNORECASE: u32 = 0x00000010;
+    const ignore_case = (dwCmpFlags & (NORM_IGNORECASE | LINGUISTIC_IGNORECASE)) != 0;
+    return compareWideOrdinal(lpString1, cchCount1, lpString2, cchCount2, ignore_case);
 }
 
 fn Process32FirstW(hSnapshot: usize, lppe: ?*anyopaque) callconv(W) i32 {

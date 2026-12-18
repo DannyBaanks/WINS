@@ -2,9 +2,22 @@
 //! winload64 (x86-64, Win64 ABI). Startup/exit tables, a few math/time/utility
 //! functions and the __stdio_common_* printf entry points (on winrun's formatter).
 const std = @import("std");
+const builtin = @import("builtin");
 const linux = std.os.linux;
 const W: std.builtin.CallingConvention = .{ .x86_64_win = .{} };
 const msvcrt = @import("winrun_msvcrt.zig");
+
+const c_environ = struct {
+    extern "c" var environ: [*:null]?[*:0]u8;
+};
+var empty_env: [1:null]?[*:0]u8 = .{null};
+var g_app_type: i32 = 1; // _crt_console_app
+var g_fmode: i32 = 0x4000; // _O_TEXT
+var g_new_mode: i32 = 0;
+var g_tls_atexit_cb: ?*const anyopaque = null;
+threadlocal var tls_per_thread_locale: i32 = 2; // _DISABLE_PER_THREAD_LOCALE
+threadlocal var tls_current_exception: ?*anyopaque = null;
+threadlocal var tls_current_exception_context: ?*anyopaque = null;
 
 // ------------------------------------------------------------- onexit tables
 /// _onexit_table_t { first, last, end } of function pointers.
@@ -65,6 +78,58 @@ fn _seh_filter_dll(code: u32, info: ?*anyopaque) callconv(W) i32 {
     _ = code;
     _ = info;
     return 0; // EXCEPTION_CONTINUE_SEARCH
+}
+fn _seh_filter_exe(code: u32, info: ?*anyopaque) callconv(W) i32 {
+    _ = code;
+    _ = info;
+    return 0; // EXCEPTION_CONTINUE_SEARCH
+}
+fn _set_app_type(mode: i32) callconv(W) void {
+    g_app_type = mode;
+}
+fn _register_thread_local_exe_atexit_callback(cb: ?*const anyopaque) callconv(W) void {
+    g_tls_atexit_cb = cb;
+}
+fn _get_initial_narrow_environment() callconv(W) [*:null]?[*:0]u8 {
+    if (comptime builtin.link_libc) return c_environ.environ;
+    return &empty_env;
+}
+fn _set_fmode(mode: i32) callconv(W) i32 {
+    if (mode != 0x4000 and mode != 0x8000) return 22; // EINVAL
+    g_fmode = mode;
+    return 0;
+}
+fn _configthreadlocale(flag: i32) callconv(W) i32 {
+    const prev = tls_per_thread_locale;
+    if (flag == 0) return prev;
+    if (flag == 1 or flag == 2) {
+        tls_per_thread_locale = flag;
+        return prev;
+    }
+    return -1;
+}
+fn _set_new_mode(mode: i32) callconv(W) i32 {
+    if (mode != 0 and mode != 1) return -1;
+    const prev = g_new_mode;
+    g_new_mode = mode;
+    return prev;
+}
+fn terminate() callconv(W) noreturn {
+    std.debug.print("winload64: CRT terminate() called\n", .{});
+    std.process.exit(3);
+}
+fn __current_exception() callconv(W) *?*anyopaque {
+    return &tls_current_exception;
+}
+fn __current_exception_context() callconv(W) *?*anyopaque {
+    return &tls_current_exception_context;
+}
+fn __CxxFrameHandler3(rec: ?*anyopaque, frame: usize, ctx: ?*anyopaque, disp: ?*anyopaque) callconv(W) i32 {
+    _ = rec;
+    _ = frame;
+    _ = ctx;
+    _ = disp;
+    return 1; // ExceptionContinueSearch
 }
 fn _configure_narrow_argv(mode: i32) callconv(W) i32 {
     _ = mode;
@@ -162,6 +227,13 @@ pub fn lookup(sym: []const u8) ?usize {
         .{ "_initialize_onexit_table", &_initialize_onexit_table }, .{ "_register_onexit_function", &_register_onexit_function },
         .{ "_execute_onexit_table", &_execute_onexit_table },       .{ "_crt_atexit", &_crt_atexit },
         .{ "_initterm_e", &_initterm_e },                           .{ "_seh_filter_dll", &_seh_filter_dll },
+        .{ "_seh_filter_exe", &_seh_filter_exe },                   .{ "_set_app_type", &_set_app_type },
+        .{ "_register_thread_local_exe_atexit_callback", &_register_thread_local_exe_atexit_callback },
+        .{ "_get_initial_narrow_environment", &_get_initial_narrow_environment },
+        .{ "_set_fmode", &_set_fmode },                             .{ "_configthreadlocale", &_configthreadlocale },
+        .{ "_set_new_mode", &_set_new_mode },                       .{ "terminate", &terminate },
+        .{ "__current_exception", &__current_exception },           .{ "__current_exception_context", &__current_exception_context },
+        .{ "__CxxFrameHandler3", &__CxxFrameHandler3 },
         .{ "_configure_narrow_argv", &_configure_narrow_argv },     .{ "_initialize_narrow_environment", &_initialize_narrow_environment },
         .{ "raise", &raise },                                       .{ "_wassert", &_wassert },
         .{ "strerror_s", &strerror_s },                             .{ "ceil", &ceil },
@@ -177,4 +249,28 @@ pub fn lookup(sym: []const u8) ?usize {
     };
     inline for (table) |e| if (std.mem.eql(u8, sym, e[0])) return @intFromPtr(e[1]);
     return null;
+}
+
+test "exe CRT startup and vcruntime helpers" {
+    _set_app_type(1);
+    try std.testing.expectEqual(@as(i32, 0), _seh_filter_exe(0, null));
+    try std.testing.expectEqual(@as(i32, 0), _set_fmode(0x8000));
+    try std.testing.expectEqual(@as(i32, 22), _set_fmode(99));
+    try std.testing.expectEqual(@as(i32, 2), _configthreadlocale(0));
+    try std.testing.expectEqual(@as(i32, 2), _configthreadlocale(1));
+    try std.testing.expectEqual(@as(i32, 1), _configthreadlocale(0));
+    try std.testing.expectEqual(@as(i32, -1), _configthreadlocale(9));
+    try std.testing.expectEqual(@as(i32, 0), _set_new_mode(1));
+    try std.testing.expectEqual(@as(i32, 1), _set_new_mode(0));
+    try std.testing.expectEqual(@as(i32, -1), _set_new_mode(5));
+    try std.testing.expect(__current_exception().* == null);
+    try std.testing.expect(__current_exception_context().* == null);
+    try std.testing.expectEqual(@as(i32, 1), __CxxFrameHandler3(null, 0, null, null));
+    _ = _get_initial_narrow_environment();
+    for ([_][]const u8{
+        "_set_app_type", "_seh_filter_exe", "_get_initial_narrow_environment",
+        "_register_thread_local_exe_atexit_callback", "terminate", "_set_fmode",
+        "_configthreadlocale", "_set_new_mode", "__current_exception",
+        "__current_exception_context", "__CxxFrameHandler3",
+    }) |sym| try std.testing.expect(lookup(sym) != null);
 }

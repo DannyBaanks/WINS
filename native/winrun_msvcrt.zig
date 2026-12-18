@@ -2854,6 +2854,7 @@ fn sehChainHead() usize {
             : [r] "=r" (-> usize),
         );
     }
+    if (guest_tib_base == 0) return 0xFFFFFFFF;
     return @as(*const usize, @ptrFromInt(guest_tib_base)).*;
 }
 
