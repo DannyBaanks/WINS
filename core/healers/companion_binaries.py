@@ -309,7 +309,13 @@ unset _fd
 # out.
 if [ "${WINS_OWN_WINESERVER:-1}" != "0" ] && command -v systemd-run >/dev/null 2>&1 \\
    && ! pgrep -u "$(id -u)" -x 'wineserver64|wineserver' >/dev/null 2>&1; then
+    # The wineserver holds a descriptor for every handle of every Wine
+    # client; systemd's default soft limit (1024) ran out after ~20 agent
+    # terminals ("NtCreateFile Too many open files", git.exe failed to start,
+    # the terminal action never finished). Inside the desktop's scope it
+    # inherited Electron's raised limit; give the unit the same.
     systemd-run --user --quiet --collect --unit "wins-wineserver" \\
+        -p LimitNOFILE=1048576 \\
         ${WINEPREFIX:+--setenv=WINEPREFIX="$WINEPREFIX"} \\
         "$(command -v wineserver)" -f -p >/dev/null 2>&1 || true
     sleep 0.5
