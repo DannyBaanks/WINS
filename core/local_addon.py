@@ -28,6 +28,7 @@ Three pieces live here:
 
 import os
 import json
+import re
 import socket
 import hashlib
 import threading
@@ -38,7 +39,21 @@ from typing import Any, Dict, Optional, Tuple
 PROJECT_CONFIG_NAME = "manus-addon.local.json"
 PROJECT_CONFIG_SCHEMA = "manus.addon.desktop-local/v1"
 META_SCHEMA = "manus.addon.meta/v1"
-ADDON_ID_PATTERN = r"^[a-z0-9][a-z0-9._-]{0,127}$"
+ADDON_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
+
+
+def validate_addon_id(addon_id: str) -> str:
+    """Returns the id if it is a safe addon id, raises ValueError otherwise.
+
+    The id is used both in filesystem paths (<addon_root>/local/<addon_id>/...)
+    and in the ``addon.local.sync`` RPC, so it must not contain path
+    separators, ``..`` or any non-[a-z0-9._-] character.
+    """
+    if not isinstance(addon_id, str) or not ADDON_ID_PATTERN.match(addon_id):
+        raise ValueError(
+            f"invalid addon id {addon_id!r}: must match ^[a-z0-9][a-z0-9._-]{{0,127}}$"
+        )
+    return addon_id
 
 # Minimal MCP server (stdio, newline delimited JSON-RPC 2.0). A local addon
 # must declare a runtime, so the port context ships a tiny server exposing the
@@ -114,7 +129,7 @@ class LocalAddonProject:
                  target: str = "linux-amd64-gnu-x11", slug: str = "wins-port-context",
                  display_name: str = "WINS Port Context"):
         self.addon_root = os.path.abspath(os.path.expanduser(addon_root))
-        self.addon_id = addon_id
+        self.addon_id = validate_addon_id(addon_id)
         self.version = version
         self.target = target
         self.slug = slug
@@ -359,6 +374,7 @@ def sync_local_addon(addon_id: str, unix_socket_path: Optional[str] = None,
                      control_port: Optional[int] = None,
                      timeout: float = 120.0) -> Dict[str, Any]:
     """Asks the operator to synchronise a local addon (JSON-RPC `addon.local.sync`)."""
+    validate_addon_id(addon_id)
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) if unix_socket_path else socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         if unix_socket_path:

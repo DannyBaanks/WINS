@@ -186,8 +186,12 @@ def cmd_local_addon(args):
         slug=args.slug,
     )
     addon_root = os.path.expanduser(args.addon_root)
-    project = LocalAddonProject(addon_root=addon_root, addon_id=args.addon_id,
-                                slug=args.slug, display_name=args.title or args.addon_id)
+    try:
+        project = LocalAddonProject(addon_root=addon_root, addon_id=args.addon_id,
+                                    slug=args.slug, display_name=args.title or args.addon_id)
+    except ValueError as e:
+        print(f"[WINS:LOCALADDON:ERROR] {e}", file=sys.stderr)
+        return 1
     server = MetaServer(project, port=args.port)
     meta_port = server.start()
     written = project.write(context.render_skill(), meta_port, corpus_body=context.render())
@@ -339,7 +343,8 @@ def main():
         sys.exit(0)
 
     args = parser.parse_args()
-    args.func(args)
+    rc = args.func(args)
+    sys.exit(rc if isinstance(rc, int) else (0 if rc is None else 1))
 
 if __name__ == "__main__":
     main()
