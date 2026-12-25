@@ -29,46 +29,294 @@ import re
 from typing import Dict, Any, List, Optional
 
 from .native_modules import NativeModuleHealer
+from .native_exec import NativeExecHealer
 
 # Bridge used to hand the local file API (fd 3) to a Windows process under Wine.
 # It writes "<unix-pid>:<windows-pid>" to the pidfile BEFORE listening so the
 # launcher never races the operator's PARENT_PID validation.
-BRIDGE_JS = """// WINS companion bridge: TCP loopback <-> Wine named pipe.
-// One client only (the launcher's socat fd 3 relay).
+#
+# The Windows named pipe accepts a single client, so the bridge multiplexes
+# two logical channels over it:
+#   * the primary channel  - the desktop relay (fd 3 <-> socat <-> TCP)
+#   * the control channel  - an optional host-side controller (WINS) that
+#                            needs to drive operator host calls such as
+#                            `addon.local.sync`
+# Responses are routed back by JSON-RPC id, so both channels stay independent.
+BRIDGE_JS = r"""// WINS companion bridge: TCP loopback <-> Wine named pipe (multiplexed).
+//
+// The two ends of this channel speak different path dialects: the desktop is
+// a native Linux application (POSIX paths) while the operator is a Windows PE
+// under Wine (drive-letter paths, Z: = /). Without a translation every
+// desktop request carrying '/home/...' is rejected by the operator with
+// "absolute_path must be an absolute path", and every answer coming back
+// with 'Z:\...' is unmatched by the desktop. The bridge rewrites paths in
+// both directions.
 const net = require('net');
 const fs = require('fs');
 const pipe = process.env.MANUS_BRIDGE_PIPE;
 const port = Number(process.env.MANUS_BRIDGE_PORT);
+const controlPort = Number(process.env.MANUS_BRIDGE_CONTROL_PORT || 0);
+const controlToken = process.env.MANUS_BRIDGE_CONTROL_TOKEN || '';
 const pidfile = process.env.MANUS_BRIDGE_PIDFILE;
 
-let unixPid = String(process.pid);
-try { unixPid = fs.readFileSync('/proc/self/stat', 'utf8').split(' ')[0]; } catch (e) { /* not linux */ }
-try { fs.writeFileSync(pidfile, unixPid + ':' + process.pid); } catch (e) { console.error('bridge pidfile: ' + e.message); }
+// POSIX absolute path -> Windows drive path (Wine maps Z: to the real root).
+function toOperatorPath(value) {
+  if (typeof value !== 'string') { return value; }
+  if (value.length > 1 && value.startsWith('/') && !value.startsWith('//')) {
+    return 'Z:' + value;
+  }
+  return value;
+}
 
-const srv = net.createServer((c) => {
-  srv.close();
+// The host home and the drive_c root come from the launcher's environment
+// (MANUS_BRIDGE_HOST_HOME / MANUS_BRIDGE_DRIVE_C): hardcoding them broke every
+// machine whose user is not 'danny'.
+const hostHome = process.env.MANUS_BRIDGE_HOST_HOME || process.env.HOME || '/home';
+const homeParent = hostHome.replace(/\/+$/, '').replace(/[^/]*$/, '') || '/';
+const driveC = process.env.MANUS_BRIDGE_DRIVE_C || (hostHome + '/.wine/drive_c');
+// Windows drive path -> POSIX absolute path.
+//   Z:\\...        -> /...            (Wine maps Z: to the real root)
+//   C:\\users\\<u>  -> /home/<u>       (the operator's idea of "Home")
+//   C:\\...        -> ~/.wine/drive_c/...
+function toHostPath(value) {
+  if (typeof value !== 'string') { return value; }
+  if (/^z:[\\/]/i.test(value)) {
+    return value.slice(2).replace(/\\/g, '/');
+  }
+  if (/^c:[\\/]/i.test(value)) {
+    const rest = value.slice(2).replace(/\\/g, '/');
+    const home = rest.match(/^\/users\/([^/]+)(.*)$/i);
+    if (home) { return homeParent + home[1] + home[2]; }
+    return driveC + rest;
+  }
+  return value;
+}
+
+function deepMap(value, fn) {
+  if (Array.isArray(value)) { return value.map((item) => deepMap(item, fn)); }
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const key of Object.keys(value)) { out[key] = deepMap(value[key], fn); }
+    return out;
+  }
+  return fn(value);
+}
+
+// Rewrites the path fields of one JSON-RPC message.
+function rewriteLine(line, toOperator) {
+  let message;
+  try { message = JSON.parse(line); } catch (e) { return line; }
+  if (!message || typeof message !== 'object') { return line; }
+  const fn = toOperator ? toOperatorPath : toHostPath;
+  if (message.params && typeof message.params === 'object') {
+    message.params = deepMap(message.params, fn);
+  }
+  if (message.result && typeof message.result === 'object') {
+    message.result = deepMap(message.result, fn);
+  }
+  if (message.error && typeof message.error === 'object') {
+    message.error = deepMap(message.error, fn);
+  }
+  return JSON.stringify(message);
+}
+
+const PRIMARY = 'primary';
+const CONTROL = 'control';
+const debug = !!process.env.MANUS_BRIDGE_DEBUG;
+const dbg = (...args) => { if (debug) { console.error(...args); } };
+const channels = new Map();   // id -> channel name
+const controlSockets = new Map();
+let primary = null;
+let pipeConn = null;
+let closed = false;
+let connected = false;
+const backlog = [];           // [line, origin] received before the pipe was up
+const pendingResponses = []; // pipe answers that arrived before their channel existed
+const startedAt = Date.now();
+
+function writePidfile() {
+  let unixPid = String(process.pid);
+  try { unixPid = fs.readFileSync('/proc/self/stat', 'utf8').split(' ')[0]; } catch (e) { /* not linux */ }
+  try { fs.writeFileSync(pidfile, unixPid + ':' + process.pid); } catch (e) { console.error('bridge pidfile: ' + e.message); }
+}
+
+function die(code) {
+  if (closed) { return; }
+  closed = true;
+  try { if (pipeConn) { pipeConn.destroy(); } } catch (e) { /* ignore */ }
+  process.exit(code);
+}
+
+function route(line, origin) {
+  if (closed) { return; }
+  if (!pipeConn || !pipeConn.writable) {
+    // The desktop starts talking as soon as the relay connects, which is
+    // before the operator serves its pipe. Dropping those first requests left
+    // the desktop waiting for answers that never came; hold them instead.
+    if (!connected && backlog.length < 1024) {
+      dbg('bridge: hold (pipe not ready) from ' + origin + ': ' + line.slice(0, 120));
+      backlog.push([line, origin]);
+    } else {
+      dbg('bridge: drop (no pipe) from ' + origin + ': ' + line.slice(0, 120));
+    }
+    return;
+  }
+  dbg('bridge: route ' + origin + ' -> pipe: ' + line.slice(0, 120));
+  pipeConn.write(rewriteLine(line, true) + '\n');
+  let parsed = null;
+  try { parsed = JSON.parse(line); } catch (e) { parsed = null; }
+  if (parsed && typeof parsed.id === 'number' && parsed.method) {
+    channels.set(parsed.id, origin);
+  }
+}
+
+function deliver(line) {
+  if (closed) { return; }
+  dbg('bridge: pipe -> ' + line.slice(0, 120));
+  let parsed = null;
+  try { parsed = JSON.parse(line); } catch (e) { parsed = null; }
+  let target = primary;
+  let origin = null;
+  if (parsed && typeof parsed.id === 'number') {
+    origin = channels.get(parsed.id) || null;
+    if (origin === CONTROL && controlSockets.size > 0) {
+      target = controlSockets.keys().next().value;
+    }
+    channels.delete(parsed.id);
+  }
+  if (!target || !target.writable) {
+    // The pipe can be served before the desktop takes the primary TCP
+    // slot (or before a control client connects). Answers are dropped
+    // today, and a dropped answer hangs that channel forever: the desktop
+    // waits for a response the operator will never resend. Hold them and
+    // flush on attach.
+    if (pendingResponses.length < 1024) {
+      dbg('bridge: hold (no target) pipe answer: ' + line.slice(0, 120));
+      pendingResponses.push(line);
+    } else {
+      dbg('bridge: drop (no target, overflow) pipe answer: ' + line.slice(0, 120));
+    }
+    return;
+  }
+  try { target.write(rewriteLine(line, false) + '\n'); } catch (e) { console.error('bridge: write failed: ' + e.message); }
+}
+
+function flushPendingResponses() {
+  for (const line of pendingResponses.splice(0)) { deliver(line); }
+}
+
+function attachClient(socket, name) {
+  socket.setEncoding('utf8');
+  let buffer = '';
+  let authorized = name !== CONTROL || !controlToken;
+  socket.on('data', (chunk) => {
+    buffer += chunk;
+    if (!authorized) {
+      const index = buffer.indexOf('\n');
+      if (index === -1) {
+        if (buffer.length > 4096) { socket.destroy(); }
+        return;
+      }
+      if (buffer.slice(0, index).trim() !== controlToken) {
+        console.error('bridge: control client rejected (bad token)');
+        socket.destroy();
+        return;
+      }
+      buffer = buffer.slice(index + 1);
+      authorized = true;
+      flushPendingResponses();
+    }
+    let index;
+    while ((index = buffer.indexOf('\n')) !== -1) {
+      const line = buffer.slice(0, index).trim();
+      buffer = buffer.slice(index + 1);
+      if (line) { route(line, name); }
+    }
+  });
+  socket.on('close', () => {
+    if (name === PRIMARY && primary === socket) { primary = null; }
+  });
+  socket.on('error', () => { /* ignore */ });
+}
+
+function connectPipe() {
   const deadline = Date.now() + 90000;
-  (function dial() {
+  const dial = () => {
     const p = net.connect(pipe);
     p.once('connect', () => {
-      c.pipe(p); p.pipe(c);
-      // 'end' fires when the operator closes the pipe; exit promptly instead
-      // of lingering until the idle timeout.
-      const done = () => { try { p.destroy(); c.destroy(); } catch (e) {} process.exit(0); };
-      p.on('close', done);
-      p.on('end', done);
-      c.on('close', done);
-      c.on('end', done);
+      dbg('bridge: pipe connected: ' + pipe);
+      pipeConn = p;
+      connected = true;
+      p.setEncoding('utf8');
+      let buffer = '';
+      p.on('data', (chunk) => {
+        buffer += chunk;
+        let index;
+        while ((index = buffer.indexOf('\n')) !== -1) {
+          const line = buffer.slice(0, index).trim();
+          buffer = buffer.slice(index + 1);
+          if (line) { deliver(line); }
+        }
+      });
+      p.on('close', () => die(0));
+      p.on('error', () => { /* handled by close */ });
+      // Clients are attached when they connect. Attaching them again here
+      // registered a second 'data' handler, so every request reached the
+      // operator twice. Only replay what arrived before the pipe was up.
+      for (const [line, origin] of backlog.splice(0)) { route(line, origin); }
     });
     p.once('error', (e) => {
-      if (Date.now() > deadline) { console.error('bridge: ' + e.message); process.exit(1); }
+      if (Date.now() > deadline) { console.error('bridge: ' + e.message); die(1); }
       setTimeout(dial, 300);
     });
-  })();
-  c.on('error', () => process.exit(1));
-});
-srv.listen(port, '127.0.0.1');
-setTimeout(() => process.exit(0), 120000).unref();
+  };
+  dial();
+}
+
+function main() {
+  writePidfile();
+  const srv = net.createServer((c) => {
+    if (!primary) {
+      primary = c;
+      attachClient(c, PRIMARY);
+      flushPendingResponses();
+    }
+    else { c.destroy(); }
+  });
+  srv.listen(port, '127.0.0.1');
+
+  if (controlPort > 0) {
+    try {
+      const controlSrv = net.createServer((c) => {
+        controlSockets.set(c, CONTROL);
+        attachClient(c, CONTROL);
+        c.on('close', () => { controlSockets.delete(c); });
+      });
+      controlSrv.on('error', (e) => { console.error('bridge control: ' + e.message); });
+      controlSrv.listen(controlPort, '127.0.0.1');
+      // Held control answers flush in attachClient once the client's token
+      // is verified, not here: this handler runs before any auth was seen.
+    } catch (e) {
+      console.error('bridge control: ' + e.message);
+    }
+  }
+
+  connectPipe();
+  // Idle timeout: only applies while the named pipe has never been reached.
+  // Once connected, the bridge lives as long as the operator (the pipe close
+  // handler ends it). An unconditional timer here used to kill the bridge
+  // after 120s, which shut the operator down ("parent process exited") and made
+  // the device flap offline in the cloud.
+  const idleTimer = setInterval(() => {
+    if (connected) { clearInterval(idleTimer); return; }
+    if (Date.now() - startedAt > 120000) { die(1); }
+  }, 1000);
+  idleTimer.unref();
+}
+
+if (require.main === module) { main(); }
+
+module.exports = { toOperatorPath, toHostPath, rewriteLine, deepMap };
 """
 
 # Launcher template. Tokens: @NAME@, @EXE_NAME@.
@@ -89,6 +337,37 @@ unset PARENT_PID
 unset MANUS_MCP_STDIO_PARENT_PID
 
 export NODE_OPTIONS="--experimental-sqlite --no-warnings"
+
+# Descriptor hygiene. The desktop hands its children ~100 descriptors that are
+# not close-on-exec (Chromium IPC sockets, GPU caches, IndexedDB, Session):
+# every Wine process, git and pwsh started below inherited them. Keep 0-2 and
+# the local API channel (3); 255 is bash reading this script.
+for _fd in /proc/$$/fd/*; do
+    _fd="${_fd##*/}"
+    case "$_fd" in 0|1|2|3|255|*[!0-9]*) ;; *) eval "exec ${_fd}>&-" 2>/dev/null ;; esac
+done
+unset _fd
+
+# Keep the wineserver outside the desktop's process scope. Started by the
+# first Wine program, it lived in that program's scope: restarting or
+# stopping the desktop killed it and every Wine client of the prefix hung
+# for good (bridge silent, cmd.exe never reporting the operator's exit).
+# A user unit of its own outlives the desktop. WINS_OWN_WINESERVER=0 opts
+# out.
+if [ "${WINS_OWN_WINESERVER:-1}" != "0" ] && command -v systemd-run >/dev/null 2>&1 \\
+   && ! pgrep -u "$(id -u)" -x 'wineserver64|wineserver' >/dev/null 2>&1; then
+    # The wineserver holds a descriptor for every handle of every Wine
+    # client; systemd's default soft limit (1024) ran out after ~20 agent
+    # terminals ("NtCreateFile Too many open files", git.exe failed to start,
+    # the terminal action never finished). Inside the desktop's scope it
+    # inherited Electron's raised limit; give the unit the same.
+    systemd-run --user --quiet --collect --unit "wins-wineserver" \\
+        -p LimitNOFILE=1048576 \\
+        ${WINEPREFIX:+--setenv=WINEPREFIX="$WINEPREFIX"} \\
+        "$(command -v wineserver)" -f -p >/dev/null 2>&1 || true
+    sleep 0.5
+fi
+
 
 # The operator aborts at startup with "unsupported native runtime mode" for any
 # MANUS_OPERATOR_NATIVE_RUNTIME value other than the empty string or "off".
@@ -153,6 +432,8 @@ if [ "${MANUS_OPERATOR_LOCAL_API_FD:-}" = "3" ] && command -v socat >/dev/null 2
     LOG_DIR="${WINS_LOG_DIR:-$HOME/.cache/wins/logs}"
     mkdir -p "$LOG_DIR"
     BRIDGE_LOG="$LOG_DIR/@NAME@-bridge.log"
+    # touch <log dir>/bridge-debug-on to log every bridged line (opt-in).
+    [ -f "$LOG_DIR/bridge-debug-on" ] && export MANUS_BRIDGE_DEBUG=1
     PIDFILE="$LOG_DIR/@NAME@-bridge.pid"
     rm -f "$PIDFILE"
 
@@ -164,12 +445,113 @@ WINS_BRIDGE_EOF
     fi
 
     export MANUS_BRIDGE_PIPE="$PIPE_NAME" MANUS_BRIDGE_PORT="$BRIDGE_PORT"
+    # Host-side anchors for the bridge's path translation (C:\ -> <home>).
+    # Under Wine process.env.HOME is not the real home, so pass both explicitly;
+    # WINEPREFIX decides the drive_c root.
+    export MANUS_BRIDGE_HOST_HOME="$HOME"
+    export MANUS_BRIDGE_DRIVE_C="${WINEPREFIX:-$HOME/.wine}/drive_c"
     WPIDFILE="$(winepath -w "$PIDFILE" 2>/dev/null)"
     [ -n "$WPIDFILE" ] || WPIDFILE="$PIDFILE"
     export MANUS_BRIDGE_PIDFILE="$WPIDFILE"
 
-    NODE_OPTIONS= wine "$DIR/node.exe" "$(winepath -w "$BRIDGE_JS" 2>/dev/null || printf '%s' "$BRIDGE_JS")" >>"$BRIDGE_LOG" 2>&1 &
-    BRIDGE_UNIX_PID=$!
+    # Host-side control channel: a second logical channel multiplexed over
+    # the same named pipe, used by WINS to drive operator host calls
+    # (`wins local-addon --sync`). Loopback only, single client, and the
+    # port is published in a 0600 file.
+    CONTROL_PORT_FILE="$LOG_DIR/@NAME@-control.port"
+    CONTROL_PORT=""
+    for _ in $(seq 1 20); do
+        CAND=$((40000 + RANDOM % 20000))
+        if ! (exec 3<>/dev/tcp/127.0.0.1/$CAND) 2>/dev/null; then
+            CONTROL_PORT="$CAND"
+            break
+        fi
+    done
+    if [ -n "$CONTROL_PORT" ]; then
+        # Shared-secret handshake for the control channel: without it, any
+        # local process could issue operator host calls through the bridge.
+        # Published 0600 beside the port; the client sends it as its first line.
+        CONTROL_TOKEN_FILE="$LOG_DIR/@NAME@-control.token"
+        CONTROL_TOKEN="$(head -c 32 /dev/urandom 2>/dev/null | od -An -tx1 2>/dev/null | tr -d ' \n')"
+        if [ -z "$CONTROL_TOKEN" ]; then
+            CONTROL_TOKEN="$$-$(date +%s%N 2>/dev/null)"
+        fi
+        export MANUS_BRIDGE_CONTROL_PORT="$CONTROL_PORT"
+        export MANUS_BRIDGE_CONTROL_TOKEN="$CONTROL_TOKEN"
+        printf '%s' "$CONTROL_TOKEN" > "$CONTROL_TOKEN_FILE"
+        chmod 600 "$CONTROL_TOKEN_FILE"
+        printf '%s' "$CONTROL_PORT" > "$CONTROL_PORT_FILE"
+        chmod 600 "$CONTROL_PORT_FILE"
+    else
+        rm -f "$CONTROL_PORT_FILE" "$LOG_DIR/@NAME@-control.token"
+    fi
+
+    # Instance sweep. Every Wine process of an instance carries this
+    # instance's pipe name (wins-localapi-<shim pid>-<n>) in its environment.
+    # Wine processes leave the shim's process group, so stopping the operator
+    # (or a dead wineserver) left them behind, hung. "stale" kills those of
+    # instances whose shim is gone; "mine" kills this instance's own.
+    wins_sweep() {
+        local f p spid
+        for f in $(grep -a -z -l '^MANUS_OPERATOR_LOCAL_API_PIPE=.*wins-localapi-' /proc/[0-9]*/environ 2>/dev/null); do
+            p="${f#/proc/}"; p="${p%%/*}"
+            [ "$p" = "$BASHPID" ] && continue
+            spid="$(grep -a -z -m1 '^MANUS_OPERATOR_LOCAL_API_PIPE=' "$f" 2>/dev/null | tr -d '\\0')"
+            spid="${spid##*wins-localapi-}"; spid="${spid%%-*}"
+            case "$spid" in ''|*[!0-9]*) continue ;; esac
+            if [ "$1" = mine ]; then
+                [ "$spid" = "$$" ] && [ "$p" != "$$" ] && kill -KILL "$p" 2>/dev/null
+            elif [ "$spid" != "$$" ] && ! kill -0 "$spid" 2>/dev/null; then
+                kill -KILL "$p" 2>/dev/null
+            fi
+        done
+    }
+    wins_sweep stale
+
+    # Warm the prefix first. When no wineserver is running (first Wine
+    # program since login, or after the desktop's process scope was stopped)
+    # the prefix boots (services, explorer, plugplay) while the bridge starts:
+    # the bridge's first node.exe wrote the pidfile and died mid-boot, and the
+    # one left behind hung before listening, so the desktop's local API never
+    # connected ("Este PC" disabled, addon.list timeouts).
+    timeout 120 wine cmd /c exit >/dev/null 2>&1 </dev/null
+
+    # Listening check without connecting: the bridge takes its first TCP
+    # client as the desktop's channel, so a probe connection would steal it.
+    port_listening() {
+        local hex
+        hex="$(printf '%04X' "$1")"
+        awk -v p=":$hex" 'NR > 1 && $4 == "0A" && substr($2, length($2) - 4) == p { f = 1 } END { exit !f }' \\
+            /proc/net/tcp /proc/net/tcp6 2>/dev/null
+    }
+    start_bridge() {
+        rm -f "$PIDFILE"
+        NODE_OPTIONS= wine "$DIR/node.exe" "$(winepath -w "$BRIDGE_JS" 2>/dev/null || printf '%s' "$BRIDGE_JS")" >>"$BRIDGE_LOG" 2>&1 &
+        BRIDGE_UNIX_PID=$!
+    }
+    # Kill every node.exe that runs this bridge on this port (the Wine
+    # launcher PID is not the node process, which gets re-parented).
+    kill_bridge() {
+        local p
+        for p in $(pgrep -f "wins-bridge-@NAME@.js" 2>/dev/null); do
+            if tr '\\0' '\\n' < "/proc/$p/environ" 2>/dev/null | grep -qx "MANUS_BRIDGE_PORT=$BRIDGE_PORT"; then
+                kill "$p" 2>/dev/null
+            fi
+        done
+        kill "$BRIDGE_UNIX_PID" 2>/dev/null
+    }
+    start_bridge
+    for attempt in 1 2; do
+        for _ in $(seq 1 150); do
+            port_listening "$BRIDGE_PORT" && break
+            sleep 0.2
+        done
+        port_listening "$BRIDGE_PORT" && break
+        echo "wins-shim: bridge not listening on $BRIDGE_PORT after 30 s (attempt $attempt); restarting it" >>"$BRIDGE_LOG"
+        kill_bridge
+        sleep 1
+        start_bridge
+    done
     socat FD:3 "TCP:127.0.0.1:$BRIDGE_PORT,retry=300,interval=0.3" >>"$BRIDGE_LOG" 2>&1 &
     SOCAT_PID=$!
     trap 'kill "$BRIDGE_UNIX_PID" "$SOCAT_PID" 2>/dev/null' EXIT
@@ -196,15 +578,114 @@ WINS_BRIDGE_EOF
     if [ -n "$PARENT_PID" ]; then
         export PARENT_PID
     else
-        echo "wins-shim: bridge pid not ready; starting without PARENT_PID" >>"$BRIDGE_LOG"
+        # Without a live bridge the operator cannot reach the host (its local
+        # API aborts: "named pipe requires a valid PARENT_PID"), and with the
+        # watchdog alive it would just bounce in a restart loop. Fail loudly
+        # instead: the desktop sees the exit and starts a fresh operator.
+        echo "$(date '+%F %T') wins-shim: bridge pid not ready after 30 s; exiting so the desktop restarts the operator" >>"$BRIDGE_LOG"
+        kill_bridge
+        exit 1
+    fi
+
+    # Watchdog + reviver. The desktop only notices a dead operator when this
+    # shim's process (exec'd into Wine below) exits; a bridge that died or
+    # hung, a socat that gave up or a vanished wineserver otherwise leaves the
+    # device "not connected" forever. Two failed checks in a row (10 s) kill
+    # this instance's Wine processes and the shim; the desktop logs "exited
+    # unexpectedly" and starts a fresh operator. WINS_WATCHDOG=0 disables it.
+    if [ "${WINS_WATCHDOG:-1}" != "0" ]; then
+        (
+            trap - EXIT
+            fails=0
+            while sleep 5; do
+                kill -0 $$ 2>/dev/null || exit 0
+                reason=""
+                port_listening "$BRIDGE_PORT" || reason="bridge not listening"
+                st="$(awk '{print $3}' "/proc/$SOCAT_PID/stat" 2>/dev/null)"
+                if [ -z "$st" ] || [ "$st" = Z ]; then reason="${reason:+$reason, }socat gone"; fi
+                pgrep -u "$(id -u)" -x 'wineserver64|wineserver' >/dev/null 2>&1 || reason="${reason:+$reason, }wineserver gone"
+                if [ -n "$reason" ]; then fails=$((fails + 1)); else fails=0; fi
+                if [ "$fails" -ge 2 ]; then
+                    echo "$(date '+%F %T') wins-watchdog: $reason; restarting the operator" >>"$BRIDGE_LOG"
+                    wins_sweep mine
+                    kill -KILL $$ 2>/dev/null
+                    exit 0
+                fi
+            done
+        ) </dev/null >/dev/null 2>&1 &
     fi
 fi
 
 # Git for Windows (MinGit) inside the Wine prefix: PE helpers expect git.exe
-# on PATH.
+# on PATH. With native exec (below) it is only the fallback of the git stub.
 if [ -f "$HOME/.wine/drive_c/MinGit/cmd/git.exe" ]; then
     export WINEPATH="C:\\MinGit\\cmd${WINEPATH:+;$WINEPATH}"
-    export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'
+    export WINS_EXECPROXY_FALLBACK_GIT='C:\\MinGit\\cmd\\git.exe'
+    # core.fileMode=false: a Windows git cannot read the POSIX executable bit,
+    # so every +x file would be reported as modified (100755 -> 100644).
+    export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' \\
+           GIT_CONFIG_KEY_1=core.fileMode GIT_CONFIG_VALUE_1=false
+fi
+
+# Native exec (core/healers/native_exec). git.exe / pwsh.exe / powershell.exe
+# resolve to WINS stubs that run the native Linux git and pwsh through
+# wins-execd: MinGit re-hashes a Linux-written index on every status (minutes
+# on a large repo, and the calls piled up), and Wine has no real PowerShell
+# for the agent terminal. WINS_NATIVE_EXEC=0 keeps the Wine-side tools.
+NX_DIR="$DIR/wins-native-exec"
+if [ "${WINS_NATIVE_EXEC:-1}" != "0" ] && [ -x "$NX_DIR/wins-execd" ] && [ -f "$NX_DIR/git.exe" ]; then
+    NX_LOG_DIR="${WINS_LOG_DIR:-$HOME/.cache/wins/logs}"
+    mkdir -p "$NX_LOG_DIR"
+    NX_CFG="$NX_DIR/execproxy-$$.json"
+    rm -f "$NX_CFG"
+    "$NX_DIR/wins-execd" --config "$NX_CFG" --watch-pid $$ --log "$NX_LOG_DIR/native-exec.log" </dev/null >/dev/null 2>&1 3>&- &
+    for _ in $(seq 1 50); do [ -s "$NX_CFG" ] && break; sleep 0.1; done
+    WNX="$(winepath -w "$NX_DIR" 2>/dev/null)"
+    if [ -s "$NX_CFG" ] && [ -n "$WNX" ]; then
+        # Per-instance config through the environment. execproxy.json is the
+        # copy a stub reads when its caller scrubbed the environment; it is
+        # published as an ATOMIC symlink to this instance's config (never a
+        # blind copy): two Wine-shimmed companions running at once used to
+        # overwrite each other's copy, and if one died its stale config kept
+        # serving the other instance. A dead instance leaves a dangling
+        # symlink, which the stub reports as a config read error instead of
+        # silently using another instance's daemon. The per-instance file is
+        # removed in the EXIT trap below.
+        NX_SHARED="$NX_DIR/execproxy.json"
+        rm -f "$NX_SHARED.tmp"
+        ln -s "execproxy-$$.json" "$NX_SHARED.tmp" && mv -fT "$NX_SHARED.tmp" "$NX_SHARED" && chmod 600 "$NX_CFG"
+        export WINS_EXECPROXY_CONFIG="$(winepath -w "$NX_CFG" 2>/dev/null)"
+        export WINEPATH="$WNX${WINEPATH:+;$WINEPATH}"
+        NX_CLEANUP="$NX_CFG"
+    else
+        echo "wins-shim: wins-execd did not start; keeping Wine-side git/pwsh" >>"$NX_LOG_DIR/native-exec.log"
+    fi
+fi
+# wins-execd watches our PID and exits when we do, but the per-instance
+# config file must go with us: a leaked execproxy-$$.json is a stale config
+# a later instance (same PID reused) would trust blindly.
+[ -n "${NX_CLEANUP:-}" ] && trap 'rm -f "$NX_CLEANUP"' EXIT
+
+# Real home. Wine forces USERPROFILE to C:\\users\\<name> (a directory inside the
+# prefix), so a companion's "Home" root, its default session workspace and
+# its ~/.config state land in the prefix instead of the user's real home,
+# while the native desktop reads and writes the real one. Sessions without an
+# explicit folder then work in an empty fake home and every real path is
+# outside their root. Wine ignores USERPROFILE from the Unix environment, so
+# it is set from inside the Windows side (cmd) right before the companion.
+# Set WINS_REAL_HOME=0 to keep the prefix profile.
+if [ "${WINS_REAL_HOME:-1}" != "0" ]; then
+    WHOME="$(winepath -w "$HOME" 2>/dev/null)"
+    WEXE="$(winepath -w "$EXE" 2>/dev/null)"
+    HOME_BAT="$DIR/.wins-realhome.bat"
+    if [ ! -f "$HOME_BAT" ]; then
+        printf '@echo off\\r\\nset "USERPROFILE=%%WINS_HOME_W%%"\\r\\nset "HOMEDRIVE=%%WINS_HOMEDRIVE_W%%"\\r\\nset "HOMEPATH=%%WINS_HOMEPATH_W%%"\\r\\n"%%WINS_EXE_W%%" %%*\\r\\n' > "$HOME_BAT" 2>/dev/null
+    fi
+    WBAT="$(winepath -w "$HOME_BAT" 2>/dev/null)"
+    if [ -n "$WHOME" ] && [ -n "$WEXE" ] && [ -n "$WBAT" ] && [ -f "$HOME_BAT" ]; then
+        export WINS_HOME_W="$WHOME" WINS_HOMEPATH_W="${WHOME#?:}" WINS_HOMEDRIVE_W="${WHOME%%:*}:" WINS_EXE_W="$WEXE"
+        exec wine cmd /c "$WBAT" "$@"
+    fi
 fi
 
 exec wine "$EXE" "$@"
@@ -223,8 +704,9 @@ class CompanionBinaryHealer:
     }
 
     def __init__(self, arch: str = "x64", cache_dir: Optional[str] = None,
-                 manifest_paths: Optional[List[str]] = None):
+                 manifest_paths: Optional[List[str]] = None, native_exec: bool = True):
         self.arch = arch
+        self.native_exec = native_exec
         self.cache_dir = os.path.expanduser(cache_dir or "~/.cache/wins/companions")
         os.makedirs(self.cache_dir, exist_ok=True)
 
@@ -523,5 +1005,15 @@ class CompanionBinaryHealer:
                 print(f"[WINS:Companions] [✓] {name}: micro-Wine shim generated (no native build available)")
             except Exception as e:
                 report["errors"].append({"name": name, "reason": str(e)})
+
+        # Wine-shimmed companions spawn git.exe / pwsh.exe; give them the
+        # native tools (see core/healers/native_exec).
+        if report["wine_shimmed"] and self.native_exec:
+            nx = NativeExecHealer().install(bin_dir, dry_run=dry_run)
+            report["native_exec"] = nx
+            if nx["error"]:
+                print(f"[WINS:Companions] [!] native exec not installed: {nx['error']}")
+            else:
+                print(f"[WINS:Companions] [✓] native exec: {', '.join(nx['installed'])}")
 
         return report
