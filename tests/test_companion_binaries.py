@@ -248,6 +248,30 @@ class TestCompanionBinaryHealer(unittest.TestCase):
         self.assertIn("if (connected)", source)
 
 
+    def test_shim_publishes_execproxy_json_atomically_and_cleans_up(self):
+        """Regression: execproxy.json was a blind copy shared across Wine-shimmed
+        instances (one dying left its config serving the other), and the
+        per-instance execproxy-$$.json leaked."""
+        import re
+        self._write_pe("agent.exe")
+        self.healer.heal(os.path.join(self.scratch, "resources"), app_id="myapp")
+        src = open(os.path.join(self.bin_dir, "agent")).read()
+        self.assertIn('ln -s "execproxy-$$.json" "$NX_SHARED.tmp"', src)
+        self.assertIn('mv -fT "$NX_SHARED.tmp" "$NX_SHARED"', src)
+        self.assertNotIn('cp -f "$NX_CFG"', src, "blind shared copy must be gone")
+        self.assertIn("trap 'rm -f \"$NX_CLEANUP\"' EXIT", src)
+
+    def test_shim_exits_when_bridge_pid_never_appears(self):
+        """Regression: the operator started without PARENT_PID and aborted its
+        local API; the shim must exit instead so the desktop restarts it."""
+        self._write_pe("agent.exe")
+        self.healer.heal(os.path.join(self.scratch, "resources"), app_id="myapp")
+        src = open(os.path.join(self.bin_dir, "agent")).read()
+        self.assertIn("bridge pid not ready after 30 s; exiting", src)
+        # The else-branch of the readiness wait must exit, not fall through.
+        block = src.split('PARENT_PID=""')[-1]
+        self.assertRegex(block, r'else\s*\n[^}]*exit 1')
+
     def test_bridge_translates_paths_in_both_directions(self):
         """The desktop speaks POSIX, the operator speaks drive letters."""
         self._write_pe("agent.exe")

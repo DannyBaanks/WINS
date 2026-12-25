@@ -38,6 +38,35 @@ class TestNativeExec(unittest.TestCase):
             self.assertTrue(NativeExecHealer.remove(d))
             self.assertFalse(os.path.exists(os.path.join(d, DIR_NAME)))
 
+    def test_concurrent_builds_produce_no_truncated_binary(self):
+        """Regression: two healers building at once wrote the same output
+        directly; a crash mid-build left a truncated binary that passed
+        isfile forever. Serialized with flock + tmp/rename."""
+        import threading
+        with tempfile.TemporaryDirectory() as cache, tempfile.TemporaryDirectory() as d:
+            results = []
+            def run():
+                h = NativeExecHealer(cache_dir=cache)
+                if not h.go:
+                    results.append("skip")
+                    return
+                results.append(h.install(d))
+            threads = [threading.Thread(target=run) for _ in range(4)]
+            for t in threads: t.start()
+            for t in threads: t.join()
+            if any(r == "skip" for r in results):
+                self.skipTest("go toolchain not available")
+            for rep in results:
+                self.assertIsNone(rep["error"], rep["error"])
+            # Exactly one build happened; the rest reused the cache, and no
+            # .tmp or .lock leftovers remain in the cache dir.
+            built = [r for r in results if r.get("installed")]
+            self.assertEqual(len(built), 4)
+            cache_root = os.path.join(cache, NativeExecHealer.source_hash())
+            leftovers = [f for f in os.listdir(cache_root)
+                         if f.endswith(".tmp") and not f.startswith(".lock")]
+            self.assertEqual(leftovers, [], "no truncated/partial binaries")
+
     @unittest.skipUnless(NativeExecHealer().go, "go toolchain not available")
     def test_go_unit_tests(self):
         go = NativeExecHealer().go

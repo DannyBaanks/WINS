@@ -578,7 +578,13 @@ WINS_BRIDGE_EOF
     if [ -n "$PARENT_PID" ]; then
         export PARENT_PID
     else
-        echo "wins-shim: bridge pid not ready; starting without PARENT_PID" >>"$BRIDGE_LOG"
+        # Without a live bridge the operator cannot reach the host (its local
+        # API aborts: "named pipe requires a valid PARENT_PID"), and with the
+        # watchdog alive it would just bounce in a restart loop. Fail loudly
+        # instead: the desktop sees the exit and starts a fresh operator.
+        echo "$(date '+%F %T') wins-shim: bridge pid not ready after 30 s; exiting so the desktop restarts the operator" >>"$BRIDGE_LOG"
+        kill_bridge
+        exit 1
     fi
 
     # Watchdog + reviver. The desktop only notices a dead operator when this
@@ -636,15 +642,29 @@ if [ "${WINS_NATIVE_EXEC:-1}" != "0" ] && [ -x "$NX_DIR/wins-execd" ] && [ -f "$
     for _ in $(seq 1 50); do [ -s "$NX_CFG" ] && break; sleep 0.1; done
     WNX="$(winepath -w "$NX_DIR" 2>/dev/null)"
     if [ -s "$NX_CFG" ] && [ -n "$WNX" ]; then
-        # Per-instance config through the environment; execproxy.json is the
-        # copy a stub reads when its caller scrubbed the environment.
-        cp -f "$NX_CFG" "$NX_DIR/execproxy.json" 2>/dev/null && chmod 600 "$NX_DIR/execproxy.json"
+        # Per-instance config through the environment. execproxy.json is the
+        # copy a stub reads when its caller scrubbed the environment; it is
+        # published as an ATOMIC symlink to this instance's config (never a
+        # blind copy): two Wine-shimmed companions running at once used to
+        # overwrite each other's copy, and if one died its stale config kept
+        # serving the other instance. A dead instance leaves a dangling
+        # symlink, which the stub reports as a config read error instead of
+        # silently using another instance's daemon. The per-instance file is
+        # removed in the EXIT trap below.
+        NX_SHARED="$NX_DIR/execproxy.json"
+        rm -f "$NX_SHARED.tmp"
+        ln -s "execproxy-$$.json" "$NX_SHARED.tmp" && mv -fT "$NX_SHARED.tmp" "$NX_SHARED" && chmod 600 "$NX_CFG"
         export WINS_EXECPROXY_CONFIG="$(winepath -w "$NX_CFG" 2>/dev/null)"
         export WINEPATH="$WNX${WINEPATH:+;$WINEPATH}"
+        NX_CLEANUP="$NX_CFG"
     else
         echo "wins-shim: wins-execd did not start; keeping Wine-side git/pwsh" >>"$NX_LOG_DIR/native-exec.log"
     fi
 fi
+# wins-execd watches our PID and exits when we do, but the per-instance
+# config file must go with us: a leaked execproxy-$$.json is a stale config
+# a later instance (same PID reused) would trust blindly.
+[ -n "${NX_CLEANUP:-}" ] && trap 'rm -f "$NX_CLEANUP"' EXIT
 
 # Real home. Wine forces USERPROFILE to C:\\users\\<name> (a directory inside the
 # prefix), so a companion's "Home" root, its default session workspace and
