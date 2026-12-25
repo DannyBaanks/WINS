@@ -67,6 +67,12 @@ function toOperatorPath(value) {
   return value;
 }
 
+// The host home and the drive_c root come from the launcher's environment
+// (MANUS_BRIDGE_HOST_HOME / MANUS_BRIDGE_DRIVE_C): hardcoding them broke every
+// machine whose user is not 'danny'.
+const hostHome = process.env.MANUS_BRIDGE_HOST_HOME || process.env.HOME || '/home';
+const homeParent = hostHome.replace(/\/+$/, '').replace(/[^/]*$/, '') || '/';
+const driveC = process.env.MANUS_BRIDGE_DRIVE_C || (hostHome + '/.wine/drive_c');
 // Windows drive path -> POSIX absolute path.
 //   Z:\\...        -> /...            (Wine maps Z: to the real root)
 //   C:\\users\\<u>  -> /home/<u>       (the operator's idea of "Home")
@@ -78,9 +84,9 @@ function toHostPath(value) {
   }
   if (/^c:[\\/]/i.test(value)) {
     const rest = value.slice(2).replace(/\\/g, '/');
-    const home = rest.match(/^\/users\/([^/]+)/i);
-    if (home) { return '/home/' + home[1]; }
-    return '/home/danny/.wine/drive_c' + rest;
+    const home = rest.match(/^\/users\/([^/]+)(.*)$/i);
+    if (home) { return homeParent + home[1] + home[2]; }
+    return driveC + rest;
   }
   return value;
 }
@@ -398,6 +404,11 @@ WINS_BRIDGE_EOF
     fi
 
     export MANUS_BRIDGE_PIPE="$PIPE_NAME" MANUS_BRIDGE_PORT="$BRIDGE_PORT"
+    # Host-side anchors for the bridge's path translation (C:\ -> <home>).
+    # Under Wine process.env.HOME is not the real home, so pass both explicitly;
+    # WINEPREFIX decides the drive_c root.
+    export MANUS_BRIDGE_HOST_HOME="$HOME"
+    export MANUS_BRIDGE_DRIVE_C="${WINEPREFIX:-$HOME/.wine}/drive_c"
     WPIDFILE="$(winepath -w "$PIDFILE" 2>/dev/null)"
     [ -n "$WPIDFILE" ] || WPIDFILE="$PIDFILE"
     export MANUS_BRIDGE_PIDFILE="$WPIDFILE"
