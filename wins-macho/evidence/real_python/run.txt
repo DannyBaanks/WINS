@@ -1,0 +1,50 @@
+# CPython 3.12.12 (Homebrew sonoma amd64) — raw runs
+# date: 2026-12-02T22:46:19-06:00
+# bottle python/3.12 3.12.12.sonoma layer sha256:e0c7ced51385e5775e1026da4a75d79496e6a7837b9f443ecd4849744dc871d3
+# bottle mpdecimal 4.0.1.sonoma layer sha256:bc8fdd21107bda1c93c82f90f4adad05b85d6b7d175df10d0d566a23a7fd5ab5
+# sha256 python exec: c98763a0a326c3f2bfaac430dcc15037bc893b7eb763c335e5f8ef121f21183e
+# sha256 libmpdec.4.dylib: 8116b688dc447e8fe851d9b1a2a8f82d9d5974a17cc2d648e92bea1bc6ee5de3
+
+## --version
+Python 3.12.12
+
+## -c 'print(6*7)'
+42
+
+## stdlib: json/hashlib/re/math/csv
+{"a": [1, 2]} 2d711642 ['1', '22'] 1.4142
+
+## sqlite3 in-memory
+3
+
+## decimal (mpdecimal bottle)
+3.0 4.0.1
+
+## ssl (bottle libssl/libcrypto)
+OpenSSL 3.5.4 30 Sep 2025
+
+## socket
+DannyISyCo
+
+## subprocess (fork+exec)
+0 b'abc'
+
+## os.fork
+parent saw True
+
+## guest env store (setenv/getenv/environ)
+42 42
+
+## corpus audit
+=== WINS-MACHO CORPUS AUDIT (295 Mach-O binaries: 175 exec, 208 ready) ===
+
+## design notes
+# bin/python3.12 is the pythonw framework stub: dladdr(Py_Initialize) -> framework dylib
+# -> Resources/Python.app/.../Python, then posix_spawn(POSIX_SPAWN_SETEXEC) re-enters the loader.
+# library_to_dict uses NSLookupAndBindSymbol/NSModuleForSymbol/NSLibraryNameForModule;
+# sentinels + the framework dylib path from the guest image registry give getpath its library.
+# Extension .so bundles are flat-namespace: unbound imports fall back to the process images.
+# setenv/unsetenv/putenv are a guest store: glibc reallocs environ and Zig's cached
+# [:null] slice over it then faults on the next std environ scan.
+# sigaction(KILL/STOP) returns EINVAL (Zig asserts internally); CPython ignores it.
+# compiler-rt u128 helpers are reimplemented without using u128 division themselves.

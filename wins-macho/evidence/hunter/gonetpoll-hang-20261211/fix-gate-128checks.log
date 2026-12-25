@@ -1,0 +1,132 @@
+PASS  sqlite3 --version: 3.46.0 2024-05-23 13:25:27 96c92aba00c8375bc32fafcdf12429c58bd8aabfcadab6683e35bbb9cdebf19e (64-bit)
+PASS  workload.sql: loader == oracle (13 lines)
+PASS  advanced.sql: loader == oracle (7 lines)
+PASS  stats: shim_calls=369 darwin_traps=0 unsupported=0 other_traps=0
+PASS  jq --version: jq-1.7.1
+PASS  jq filter .a|add == 6
+PASS  gzip: loader compress -> native decompress
+PASS  less reads a file
+PASS  nano -V: GNU nano 8.0
+PASS  envsubst v=$A -> v=hello
+PASS  curl --version: curl 8.8.0
+PASS  wget --version: GNU Wget 1.24.5
+PASS  rg --version: ripgrep 14.1.0
+PASS  rg -n search: /tmp/tmp.XXXX/rgdir/a.txt:1:alpha
+PASS  rg no-match exits 1
+PASS  wget HTTP GET (local server)
+PASS  curl HTTP GET (local server)
+PASS  tree -L 1
+PASS  tree --version
+PASS  dlopen: fresh Mach-O dylib -> dlsym -> call
+PASS  dlopen: bottle libonig onig_version=6.9.10
+PASS  sqlite WAL: two processes, integrity ok
+INFO  go toolchain: go version go1.23.1 linux/amd64
+PASS  go: goroutines+file+net/http+errno=go file=hola http=pong refused=true enoent=true
+PASS  pcre2grep --version
+PASS  tset -V
+PASS  msginit --version: msginit (GNU gettext-tools) 0.22.5
+PASS  msginit writes .po (Cellar helper relocated)
+PASS  nghttp --version: nghttp nghttp2/1.65.0
+PASS  nghttpd --version: nghttpd nghttp2/1.65.0
+PASS  nghttpx --version: nghttpx nghttp2/1.65.0
+PASS  h2load --version: h2load nghttp2/1.65.0
+PASS  git --version: git version 2.45.0
+PASS  git init/add/commit/fsck/log (zlib+sha1+index+refs)
+PASS  openssl version: OpenSSL 3.5.4 30 Sep 2025 (Library: OpenSSL 3.5.4 30 Sep 2025)
+PASS  openssl dgst -sha256 == host oracle
+PASS  openssl aes-256-cbc+pbkdf2 roundtrip
+PASS  git-credential-osxkeychain get: no keychain -> exit 0
+PASS  arm64 inspect: inspect: arch=arm64 cputype=0x100000c segments=5 dylibs=1 entry=0x7769e1249498
+PASS  arm64 execution refused (inspect-only)
+PASS  posix_spawn to /bin/echo + waitpid
+PASS  gh --version: gh version 2.53.0 (2024-07-17)
+PASS  gh --help renders
+PASS  gh completion -s bash
+PASS  coreutils gls -l: -rw-rw-r-- 1 danny danny 11 Dec 11 02:07 a.txt
+PASS  coreutils gcat
+PASS  coreutils sha256sum == host
+PASS  coreutils env sees --env via _NSGetEnviron
+PASS  coreutils df (getmntinfo): Filesystem      Size  Used Avail Use% Mounted on
+PASS  coreutils statfs (gstat -f)
+PASS  coreutils sort
+PASS  --env FOO=bar reaches getenv
+PASS  diff-fuzz sql 100 iters: MATCHED iterations=100 seed=0x1352951 mode=sql stdout_bytes=34620 elapsed_ms=2401
+PASS  python --version: Python 3.12.12
+PASS  python -c print(6*7)
+PASS  python stdlib: json/hashlib/sqlite3/decimal
+PASS  python ssl uses bottle OpenSSL OpenSSL 3.5.4
+PASS  python subprocess (fork+exec)
+PASS  python socket gethostname=DannyISyCo
+PASS  python uuid1/uuid4 (1 4)
+PASS  python selectors kqueue (stale-fd recovery)
+PASS  python asyncio event loop
+PASS  python multiprocessing Pool (fork+sem+shm)
+PASS  lua -v
+PASS  lua arithmetic
+PASS  lua pcall/error (longjmp)
+PASS  lua coroutine resume/yield
+PASS  lua io.tmpfile write/seek/read
+PASS  perl -v: This is perl 5, version 40, subversion 1 (v5.40.1) built for darwin-thread-multi-2level
+PASS  perl -e print 1+1
+PASS  perl regex substitution
+PASS  perl eval/die (longjmp): caught=boom at -e line 1.
+PASS  perl SIGALRM handler
+PASS  perl fork+waitpid
+PASS  perl JSON::PP (XSLoader -> dlopen List::Util)
+PASS  perl Time::HiRes sleep
+PASS  perl ithreads create+join
+PASS  perl $^O=darwin
+PASS  ruby -v: ruby 3.3.4 (2024-07-09 revision be1089c8ec) [x86_64-darwin23]
+PASS  ruby -e puts 1+1
+PASS  ruby regex
+PASS  ruby begin/rescue
+PASS  ruby JSON extension
+PASS  ruby digest SHA256 (CommonCrypto)
+PASS  ruby fork+wait
+PASS  ruby Thread
+PASS  ruby Fiber
+PASS  ruby Time
+PASS  ruby platform
+PASS  node -v: v22.4.0
+PASS  node console.log(1+1)
+PASS  node JSON
+PASS  node fs write/read
+PASS  node crypto sha256 (bottle OpenSSL)
+PASS  node os.cpus: 12 CPUs
+PASS  node os.totalmem/os.freemem
+PASS  node process.memoryUsage().rss
+PASS  node timers/promise
+PASS  node http loopback (multi-kqueue)
+
+PASS  --help (rc=0)
+PASS  --version: wins_macho 0.1.0 (Mach-O x86_64 loader for Linux)
+PASS  fixture target_f_objc: rc=45 out=objc class=15 instance_scaled=45
+PASS  fixture target_k_dispatch: rc=0 out=dispatch_ok fifo=123 once=1 group=42 apply=15 after=99
+PASS  fixture target_h_foundation: rc=0 out=foundation_ok joined=WINS-MachO csv=one,three dealloc=1
+PASS  fixture target_g_swift: rc=42 out=<empty>
+PASS  fixture target_i_swift_runtime: rc=0 out=swift_runtime_ok total=42 deinit=3
+PASS  fixture target_j_swift_stdlib: rc=0 out=swift_stdlib_ok wins-swift: 60 okVal=21
+PASS  cmake --version: 4.4.3
+PASS  cmake -E copy: destination byte-identical (copyfile CLONE path)
+PASS  cmake -P: WRITE/READ/MD5 run, md5 matches host
+PASS  ninja --version: 1.13.2
+PASS  ninja rule executed: out1=built-out1 (posix_spawn child, pselect loop)
+PASS  7zz a: archive created (LZMA2)
+PASS  7zz t: archive verified
+PASS  abi abi_stat: abi_stat ok=1 size=5 mode=100000 btime=1796976475 namlen=17
+PASS  abi abi_errno: abi_errno ok=1 enoent=2 eagain=35 refused=61 eexist=17 ebadf=9
+PASS  abi abi_signal: abi_signal ok=1 urg=16 usr1=30 si_code=0 blocked_ok=1
+PASS  abi abi_jmp: abi_jmp ok=1 ret=1 sigret=42 jmpsize=148 sigjmpsize=152 mask=1 nomask=1
+PASS  abi abi_socket: abi_socket ok=1 port=55489 type=1 kn=1 udata=1
+PASS  abi abi_sysctl: abi_sysctl ok=1 pagesize=4096 ncpu=12 mem=15944617984 mounts=68 maxrss=9326592 rel=24.6.0
+PASS  abi abi_dlopen: abi_dlopen ok=1 add=42 name=abi-dylib fname=./zig-out/abi-suite/libabi.dylib
+PASS  dyld rpath precedence: pick=10
+PASS  dyld rpath order matters: pick=20
+PASS  dyld two-level namespace beats a flat interposer: a=1
+PASS  dyld weak import binds 0 when absent: weak=-1
+PASS  dyld DYLD_LIBRARY_PATH: pick=20
+PASS  dyld DYLD_FALLBACK_LIBRARY_PATH: pick=30
+PASS  dyld without DYLD_LIBRARY_PATH: unresolved (rc=1)
+PASS  dyld DYLD_PRINT_LIBRARIES
+
+GATE PASSED

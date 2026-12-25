@@ -1,0 +1,4 @@
+{"ts_ns": 79380718516282, "rel_us": 3183, "event": "START", "detail": "target=zig-out/real-corpus/rtmpdump/2.6/bin/rtmpgw run_id=dep_rtmpgw"}
+{"ts_ns": 79380718903671, "rel_us": 3570, "event": "IMAGE_MAPPED", "detail": "base=0x730a78517000 slide=126484510502912 segs=5"}
+{"ts_ns": 79380718935731, "rel_us": 3602, "event": "ENTRYPOINT_RESOLVED", "detail": "entryoff=0x34d8 entry_address=0x730a7851a4d8"}
+{"ts_ns": 79380719460600, "rel_us": 4127, "event": "DYLIB_GRAPH_READY", "detail": "images=2 deps=9"}

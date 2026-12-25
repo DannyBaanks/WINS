@@ -1,0 +1,9 @@
+{"ts_ns": 50431783297523, "rel_us": 2772, "event": "START", "detail": "target=zig-out/real-corpus/curl/8.8.0/bin/curl run_id=real_curl_http"}
+{"ts_ns": 50431783887817, "rel_us": 3362, "event": "IMAGE_MAPPED", "detail": "base=0x7fadbe89a000 slide=140379907792896 segs=5"}
+{"ts_ns": 50431783919317, "rel_us": 3394, "event": "ENTRYPOINT_RESOLVED", "detail": "entryoff=0xf644 entry_address=0x7fadbe8a9644"}
+{"ts_ns": 50431787899111, "rel_us": 7374, "event": "DYLIB_GRAPH_READY", "detail": "images=7 deps=42"}
+{"ts_ns": 50431797182238, "rel_us": 16657, "event": "FIXUPS_APPLIED", "detail": "images=7"}
+{"ts_ns": 50431797218136, "rel_us": 16693, "event": "IMPORTS_RESOLVED", "detail": "symbols=930"}
+{"ts_ns": 50431797318856, "rel_us": 16793, "event": "TRANSFER_CONTROL", "detail": "rip=0x7fadbe8a9644 seccomp_trap=true"}
+{"ts_ns": 50431797366196, "rel_us": 16841, "event": "FIRST_EXTERNAL_CALL", "detail": "symbol=_fcntl"}
+{"ts_ns": 50444611311236, "rel_us": 12830786, "event": "EXIT", "detail": "return_code=0"}

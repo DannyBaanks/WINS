@@ -1,0 +1,29 @@
+# Corpus readiness after getopt/errno/socket/CF pass (raw)
+# date: 2026-12-02T11:42:20-06:00
+
+## audit
+
+=== WINS-MACHO CORPUS AUDIT (86 Mach-O binaries: 55 exec, 76 ready) ===
+BINARY                   KIND    READY%    RES/TOT  STUBS MDYLIB STATUS
+less                     EXEC    100.0%      90/90      0      0 READY
+=== PARETO TOP-8 MISSING DARWIN SYMBOLS (130 unique) ===
+   1. __ZNKSt3__16locale9use_facetERNS0_2idE blocks 5 binaries
+   2. __ZNKSt3__18ios_base6getlocEv          blocks 5 binaries
+   3. __ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE3putEc blocks 5 binaries
+   4. __ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE5flushEv blocks 5 binaries
+   5. __ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE6sentryC1ERS3_ blocks 5 binaries
+   6. __ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE6sentryD1Ev blocks 5 binaries
+   7. __ZNSt3__14cerrE                       blocks 5 binaries
+   8. __ZNSt3__15ctypeIcE2idE                blocks 5 binaries
+
+## rtmpdump/2.6/bin/rtmpgw --help
+HTTP-RTMP Stream Gateway v2.6
+(c) 2010 Andrej Stepanchuk, Howard Chu; license: GPL
+
+
+## pcre2/10.44/bin/pcre2grep --version
+pcre2grep version 10.44 2024-06-07
+
+## ncurses/6.5/bin/tset -V
+ncurses 6.5.20240427
+

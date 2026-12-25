@@ -1,0 +1,43 @@
+# gh 2.53.0 network surface under WINS-MachO (raw)
+# date: 2026-12-02T20:08:55-06:00
+# gh sha256: 9ee8fe3ef73d541b9b00a054f8b019bd359594f3954da2f124d7a27387b7bcd1
+
+## REST: api repos/cli/cli
+cli/cli
+
+## rate limit (authenticated)
+5000
+
+## GraphQL: viewer login
+DannyBaanks
+
+## repo view (first lines)
+name:	cli/cli
+description:	GitHub’s official command line tool
+--
+# GitHub CLI
+
+## issue list
+15219	OPEN	[aw] Issue Triage (skills-driven): failed before agent execution started	agentic-workflows	2026-12-02T17:04:07Z
+15218	OPEN	[aw] Issue Triage (skills-driven): failed before agent execution started	bug, priority-3, agentic-workflows	2026-12-02T19:32:36Z
+
+## pr list
+15220	fix: honor --locked=false in gh search prs	321215665:fix-search-prs-locked-filter	OPEN	2026-12-03T02:06:49Z
+15213	Warn when an expiring token cannot be refreshed	babakks/refresh-reject-warning	OPEN	2026-12-02T11:06:02Z
+
+## release list
+GitHub CLI 2.106.0	Latest	v2.106.0	2026-11-25T22:48:46Z
+GitHub CLI 2.105.0		v2.105.0	2026-11-18T00:18:35Z
+
+## search repos
+BurntSushi/ripgrep	ripgrep recursively searches directories for a regex pattern while respecting your gitignore	public	2026-12-03T01:07:51Z
+phiresky/ripgrep-all	rga: ripgrep, but also search in PDFs, E-Books, Office documents, zip, tar.gz, etc.	public	2026-12-02T16:22:59Z
+
+## pr diff (first lines)
+diff --git a/pkg/cmd/search/prs/prs.go b/pkg/cmd/search/prs/prs.go
+index e65febbb5c6..af900e0e9e6 100644
+--- a/pkg/cmd/search/prs/prs.go
+
+## note
+# gh issue view returns GitHub's own GraphQL deprecation error for
+# repository.issue.projectCards - the request and response both work.

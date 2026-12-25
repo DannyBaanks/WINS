@@ -1,0 +1,24 @@
+# Go runtime under WINS-MachO (raw)
+# date: 2026-12-02T06:51:11-06:00
+# toolchain: go1.23.1, GOOS=darwin GOARCH=amd64 CGO_ENABLED=0
+
+## gtest (sha256 1d9941ee0f03c0289e1ed33d9615a9578b93899560ed72c5ec2b0895ffd3fa09)
+$ wins_macho gtest
+hello from go 1
+[exit 0]
+
+## gadv (sha256 45c9e3ba53fc34a31575f25e6da7545049871b262f2cd872541671a72292732d)
+$ wins_macho gadv
+args 1
+g 3
+g 1
+g 2
+g 0
+file hola
+goroutines 1
+[exit 0]
+
+## gnet (sha256 c7c327ee13c6472042f3c43886d05e9c5147ee85544d3af741ee59660c0a4764)
+$ wins_macho gnet
+http pong
+[exit 0]

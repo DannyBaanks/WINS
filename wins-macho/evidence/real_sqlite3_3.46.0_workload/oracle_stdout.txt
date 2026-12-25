@@ -1,0 +1,13 @@
+wal
+alpha|2|5|-5|10
+beta|1|40|40|40
+1|alpha|10|10
+2|beta|40|40
+3|alpha|-5|5
+55
+1|integer|1
+1|integer|1
+2024|2
+ok
+t
+CREATE TABLE t(id INTEGER PRIMARY KEY, grp TEXT, val INTEGER, note TEXT);

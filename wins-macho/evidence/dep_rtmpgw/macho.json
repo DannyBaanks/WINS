@@ -1,0 +1,10 @@
+{
+  "filetype": 2,
+  "ncmds": 21,
+  "sizeofcmds": 1640,
+  "flags": "0x200085",
+  "entryoff": "0x34d8",
+  "entry_address": "0x730a7851a4d8",
+  "image_base": "0x730a78517000",
+  "slide": 126484510502912
+}

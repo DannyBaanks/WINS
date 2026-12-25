@@ -1,0 +1,7 @@
+[
+  {"segment": "__PAGEZERO", "requested_vmaddr": "0x0", "actual_address": "0x0", "slide": 0, "fileoff": 0, "filesize": 0, "vmsize": 4294967296, "initprot": 0, "skipped_pagezero": true, "final_prot_applied": true},
+  {"segment": "__TEXT", "requested_vmaddr": "0x100000000", "actual_address": "0x730a78517000", "slide": 126484510502912, "fileoff": 0, "filesize": 20480, "vmsize": 20480, "initprot": 5, "skipped_pagezero": false, "final_prot_applied": false},
+  {"segment": "__DATA_CONST", "requested_vmaddr": "0x100005000", "actual_address": "0x730a7851c000", "slide": 126484510502912, "fileoff": 20480, "filesize": 4096, "vmsize": 4096, "initprot": 3, "skipped_pagezero": false, "final_prot_applied": false},
+  {"segment": "__DATA", "requested_vmaddr": "0x100006000", "actual_address": "0x730a7851d000", "slide": 126484510502912, "fileoff": 0, "filesize": 0, "vmsize": 4096, "initprot": 3, "skipped_pagezero": false, "final_prot_applied": false},
+  {"segment": "__LINKEDIT", "requested_vmaddr": "0x100007000", "actual_address": "0x730a7851e000", "slide": 126484510502912, "fileoff": 24576, "filesize": 4112, "vmsize": 8192, "initprot": 1, "skipped_pagezero": false, "final_prot_applied": false}
+]

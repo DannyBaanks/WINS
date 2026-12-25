@@ -1,0 +1,30 @@
+# Homebrew Cellar relocation + Darwin recursive static mutexes (raw)
+# date: 2026-12-02T13:48:02-06:00
+# loader: f2af00853601d036caf83b976f59b741d26a3270f095edb689720ae4765a3f18
+# nano:   6bc8ac84fd2214e471b35b2841a14b579cffc50de29dd845ef6192449515c635
+# msginit:4c412e1926b5c1bda468695db7fa14c97d5d426a54f7c93d6ab788f1fb629309
+
+## root cause (Apple libpthread src/types_internal.h)
+# _PTHREAD_MUTEX_SIG_init         0x32AAABA7  normal
+# _PTHREAD_ERRORCHECK_MUTEX_SIG_init 0x32AAABA1
+# _PTHREAD_RECURSIVE_MUTEX_SIG_init  0x32AAABA2  recursive  <-- gettext gl_recursive_lock
+# libintl.8.dylib data: ABA2 x1, ABA7 x5
+# Old loader converted every 0x32AAABAx to a NORMAL glibc mutex; libintl relocks
+# its recursive lock in the same thread and blocked forever (observed __lock=1).
+
+## nano -V (locale forced to C; relocation is on by default)
+ GNU nano, version 8.0
+ (C) 2024 the Free Software Foundation and various contributors
+ Compiled options: --disable-libmagic --enable-utf8
+
+## msginit functional x5 (default relocation)
+run 1: po ok
+run 2: po ok
+run 3: po ok
+run 4: po ok
+run 5: po ok
+ok=5/5
+
+"Project-Id-Version: WINS-macho-sqlite 3\n"
+"Language: es\n"
+msgid "Hello"

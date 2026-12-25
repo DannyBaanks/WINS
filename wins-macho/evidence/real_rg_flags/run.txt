@@ -1,0 +1,30 @@
+# ripgrep 14.1.0 flags after the TLV register-preservation fix (raw)
+# date: 2026-12-02T17:16:30-06:00
+# rg sha256: eff27241c79a9dfaf0006969fc7f5cea9f20810f7bb43e8b07ff4baee94fe7cf
+
+## --help
+ripgrep 14.1.0
+Andrew Gallant <jamslam@gmail.com>
+
+ripgrep (rg) recursively searches the current directory for lines matching
+
+## search
+DIR/b.txt:1:gamma alpha
+DIR/a.txt:1:alpha
+
+## no match (exit 1)
+exit=1
+
+## --files / -c / -i
+DIR/b.txt
+DIR/a.txt
+DIR/b.txt:1
+DIR/a.txt:1
+DIR/b.txt:1:gamma alpha
+DIR/a.txt:1:alpha
+DIR/a.txt:3:Alpha
+
+## root cause
+# TLV descriptors were patched to shim_tlv_get_addr (normal Zig fn, clobbers rcx)
+# LLVM's Darwin TLS call keeps rcx live (FlagMap sret), so the map went to heap
+# now descriptors use tlv_bootstrap_preserve: naked stub saving rcx..r11, only rax changes

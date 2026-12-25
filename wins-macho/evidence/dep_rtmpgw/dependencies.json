@@ -1,0 +1,11 @@
+[
+  {"requested": "/usr/lib/libSystem.B.dylib", "resolved": "darwin-shim://libSystem.B.dylib", "kind": "DARWIN_SHIM"},
+  {"requested": "@@HOMEBREW_CELLAR@@/rtmpdump/2.6/lib/librtmp.1.dylib", "resolved": "zig-out/real-corpus/lib/librtmp.1.dylib", "kind": "LOCAL_MACHO"},
+  {"requested": "@@HOMEBREW_PREFIX@@/opt/openssl@3/lib/libssl.3.dylib", "resolved": "libssl.so.3", "kind": "LINUX_NATIVE_LIB"},
+  {"requested": "@@HOMEBREW_PREFIX@@/opt/openssl@3/lib/libcrypto.3.dylib", "resolved": "libcrypto.so.3", "kind": "LINUX_NATIVE_LIB"},
+  {"requested": "/usr/lib/libz.1.dylib", "resolved": "libz.so.1", "kind": "LINUX_NATIVE_LIB"},
+  {"requested": "@@HOMEBREW_PREFIX@@/opt/openssl@3/lib/libssl.3.dylib", "resolved": "libssl.so.3", "kind": "LINUX_NATIVE_LIB"},
+  {"requested": "@@HOMEBREW_PREFIX@@/opt/openssl@3/lib/libcrypto.3.dylib", "resolved": "libcrypto.so.3", "kind": "LINUX_NATIVE_LIB"},
+  {"requested": "/usr/lib/libz.1.dylib", "resolved": "libz.so.1", "kind": "LINUX_NATIVE_LIB"},
+  {"requested": "/usr/lib/libSystem.B.dylib", "resolved": "darwin-shim://libSystem.B.dylib", "kind": "DARWIN_SHIM"}
+]

@@ -1,0 +1,19 @@
+# SecTrust over host OpenSSL (raw)
+# date: 2026-12-02T19:17:21-06:00
+# go: go version go1.23.1 linux/amd64
+# libcrypto: 752eeb4617a42b19d1e72eb4e69e1b504d2aba2da9e8b4236a10e7e1adb0dc8b
+
+## Go HTTPS client (built GOOS=darwin GOARCH=amd64 CGO_ENABLED=0)
+status=200 len=577
+
+## gh api -X GET zen
+Keep it logically awesome.
+
+## design
+# cert/policy/trust are CFData-backed so CoreFoundation retain/release accept them
+# dlopen libcrypto.so.3; X509_STORE_load_locations(SSL_CERT_FILE or host bundle)
+# X509_VERIFY_PARAM_set1_host + X509_verify_cert; chain exported as DER
+
+## negative control: self-signed server must be rejected
+# local HTTPS with a self-signed cert (CN=localhost)
+# go client -> tls: failed to verify certificate: x509: certificate signed by unknown authority

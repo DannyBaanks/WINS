@@ -1,0 +1,4 @@
+{"ts_ns": 79380661117953, "rel_us": 4155, "event": "START", "detail": "target=zig-out/real-corpus/gettext/0.22.5/bin/msginit run_id=dep_msginit"}
+{"ts_ns": 79380661970538, "rel_us": 5008, "event": "IMAGE_MAPPED", "detail": "base=0x7d7864e68000 slide=137951747407872 segs=5"}
+{"ts_ns": 79380662026083, "rel_us": 5063, "event": "ENTRYPOINT_RESOLVED", "detail": "entryoff=0x2f3c entry_address=0x7d7864e6af3c"}
+{"ts_ns": 79380665874789, "rel_us": 8912, "event": "DYLIB_GRAPH_READY", "detail": "images=5 deps=25"}

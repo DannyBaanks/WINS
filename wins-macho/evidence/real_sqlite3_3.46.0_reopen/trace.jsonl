@@ -1,0 +1,9 @@
+{"ts_ns": 16804001812297, "rel_us": 2857, "event": "START", "detail": "target=zig-out/real-corpus/sqlite/3.46.0/bin/sqlite3 run_id=real_sqlite3_3.46.0_reopen"}
+{"ts_ns": 16804003535253, "rel_us": 4580, "event": "IMAGE_MAPPED", "detail": "base=0x7545fb622000 slide=128939135737856 segs=5"}
+{"ts_ns": 16804003567714, "rel_us": 4613, "event": "ENTRYPOINT_RESOLVED", "detail": "entryoff=0xa27e entry_address=0x7545fb62c27e"}
+{"ts_ns": 16804003670897, "rel_us": 4716, "event": "DYLIB_GRAPH_READY", "detail": "images=1 deps=4"}
+{"ts_ns": 16804005278006, "rel_us": 6323, "event": "FIXUPS_APPLIED", "detail": "images=1"}
+{"ts_ns": 16804005311639, "rel_us": 6356, "event": "IMPORTS_RESOLVED", "detail": "symbols=187"}
+{"ts_ns": 16804005413901, "rel_us": 6459, "event": "TRANSFER_CONTROL", "detail": "rip=0x7545fb62c27e seccomp_trap=true"}
+{"ts_ns": 16804005447805, "rel_us": 6493, "event": "FIRST_EXTERNAL_CALL", "detail": "symbol=_atexit"}
+{"ts_ns": 16804005959065, "rel_us": 7004, "event": "EXIT", "detail": "return_code=0"}

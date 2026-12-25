@@ -1,0 +1,9 @@
+# cgo Go binary under WINS-MachO (raw)
+# date: 2026-12-02T07:53:50-06:00
+# built: CGO_ENABLED=1 GOOS=darwin CC='zig cc -target x86_64-macos-none'
+# binary: 2f13c4acce804ef4e81ff9103526d0c23e1bf80e2896b9050d9140badd8e8eee
+# note: cgo links with clang and uses LC_MAIN; argv/env/apple are now contiguous
+
+$ wins_macho gcgo_sym
+hi from cgo
+[exit 0]

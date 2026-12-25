@@ -1,0 +1,24 @@
+# posix_spawn / subprocesses under WINS-MachO (raw)
+# date: 2026-12-02T17:39:38-06:00
+# spawn sha256: b342e6e6d4cdc4267f3644fa3fd83d7332dc698dc4f7a556c4880266163b6859
+# spawnr sha256: 6cc99faa4df2710ec05690174e62db61716d3aec59b050ca11ad045f53f9ce89
+# repro: zig cc -target x86_64-macos-none -o spawn spawn.c
+#        rustc --target x86_64-apple-darwin -C linker=<zig cc wrapper> -O -o spawnr spawnr.rs
+
+## C guest: posix_spawn(/bin/echo) + waitpid
+hello-from-spawn
+spawn r=0 pid=833161
+waitpid=833161 exited=1 status=0
+
+## Rust guest: Command status/output, and a Mach-O child (corpus tree)
+status-ok
+status=Ok(Some(0))
+output_code=Some(0) stdout="captured" stderr_len=0
+tree_code=Some(0) out="tree v2.3.2 © 1996 - 2026 by Steve Baker, Thomas Moore, Francesc Rocher, Florian Sesser, Kyosuke Tokoro"
+
+## design
+# posix_spawn/posix_spawnp: fork + (dup2 file actions) + execve
+# Mach-O target: re-enter this loader via /proc/self/exe with --lib-dir
+# Apple handle types: posix_spawnattr_t/file_actions_t are *mut c_void; shims
+# allocate their own heap objects (the old code memset 32/64 bytes over an 8-byte slot)
+# only dup2 file actions are applied (addopen/addclose ignored, documented)

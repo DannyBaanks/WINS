@@ -1,0 +1,13 @@
+# Guest signal handling under WINS-MachO (raw)
+# date: 2026-12-02T18:51:43-06:00
+
+## C guest: SA_SIGINFO handler gets Darwin sig number/layouts
+sig=16 info=0x7b9afebfd4a0 ctx=0x7b9afebfd608 uid=1000
+
+## gh 2.53.0: async preemption (SIGURG) without GODEBUG
+gh version 2.53.0 (2024-07-17)
+https://github.com/cli/cli/releases/tag/v2.53.0
+
+## fixes
+# signal bridge: Darwin siginfo + ucontext(mcontext64->regs64) + Darwin sig numbers
+# sigaltstack flags: Darwin SS_DISABLE=4 <-> Linux 2 (gsignal stack now installs)

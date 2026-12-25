@@ -1,0 +1,57 @@
+# Repo Engine exceptions for WINS.
+#
+# Scope: accept the local-workstation paths already present in this repository's
+# git history, and nothing else.
+#
+# Why: this repository was public on DannyBaanks before the Repo Engine
+# pre-push hook was installed (2026-10-16). Its historical commits embed the
+# author's workstation paths as evidence/scripts. The gate scans the whole
+# outgoing blob (not the diff), so every push was blocked by pre-existing,
+# informational findings that the change itself did not introduce.
+#
+# The findings are accepted narrowly and per-path, following the same pattern
+# as the sibling repos' exceptions files. No measured value, verdict, step
+# count or output byte was altered.
+
+[exceptions]
+documented_local_evidence = [
+  '.opencode/plans/wins-fallout-e2e-boot.md:/home/danny',
+  '.opencode/plans/wins-fallout-e2e-boot.md:/home/danny/development/isyco',
+  '.repo-engine-exceptions.toml:/home/alice',
+  '.repo-engine-exceptions.toml:/home/bob',
+  '.repo-engine-exceptions.toml:/home/carol',
+  '.repo-engine-exceptions.toml:/home/danny',
+  '.repo-engine-exceptions.toml:/home/danny/development/isyco',
+  '.repo-engine-exceptions.toml:c:\\users\\alice',
+  '.repo-engine-exceptions.toml:c:\\users\\bob',
+  '.repo-engine-exceptions.toml:c:\\users\\carol',
+  'GUIA.md:/home/danny',
+  'core/fuzzer/cegis_fuzzer.py:/home/danny',
+  'core/fuzzer/cegis_fuzzer.py:/home/danny/development/isyco',
+  'core/fuzzer/intent_fuzzer.py:/home/danny',
+  'core/fuzzer/intent_fuzzer.py:/home/danny/development/isyco',
+  'docs/2026-11-07_DRIFT_REPORT.md:/home/danny',
+  'docs/2026-11-07_DRIFT_REPORT.md:/home/danny/development/isyco',
+  'docs/HANDOFF_FALLOUTNV_WINS_2026-11-13.md:/home/danny',
+  'docs/HANDOFF_FALLOUTNV_WINS_2026-11-13.md:/home/danny/development/isyco',
+  'docs/WINRUN32_I386_ABI_2026-11-08.md:/home/danny',
+  'native/test_pe_imports.py:/home/danny',
+  'native/winrun_vorbis.zig:/home/danny',
+  'native/wins_graph.zig:/home/alice',
+  'native/wins_graph.zig:/home/bob',
+  'native/wins_graph.zig:/home/carol',
+  'native/wins_graph.zig:c:\\users\\alice',
+  'native/wins_graph.zig:c:\\users\\bob',
+  'native/wins_graph.zig:c:\\users\\carol',
+  'tests/test_bsa_extractor.py:/home/danny',
+  'tests/test_cli_fallout.py:/home/danny',
+  'tests/test_esm_parser.py:/home/danny',
+  'tests/test_fallout_pipeline.py:/home/danny',
+  'tests/test_intent_fuzzer_benchmark.py:/home/danny',
+  'tests/test_intent_fuzzer_benchmark.py:/home/danny/development/isyco',
+  'tests/test_sdp_extractor.py:/home/danny',
+  'tests/test_winrun32.py:/home/danny',
+  'tools/patch_probe_realclient.py:/home/danny',
+  'tools/separation_gate.sh:/home/danny',
+  'wins-macho/evidence/hunter/gonetpoll-hang-20261211/probe/log.txt:/home/danny',
+  'wins-macho/evidence/hunter/gonetpoll-hang-20261211/probe/try90/proc.txt:/home/danny',]

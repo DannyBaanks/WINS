@@ -1,0 +1,11 @@
+# runtime dlopen (raw)
+# date: 2026-12-02T04:40:24-06:00
+# loader: b3ea5dde8d05ce6b88ce2cd2b473c7190ea484f544120ad315dc8ce9d360ddb4
+
+## fresh Mach-O dylib built with zig cc
+$ wins_macho host_int libprobe.dylib probe_add
+probe_add(2,3)=5
+
+## Homebrew bottle dylib: oniguruma 6.9.10
+$ wins_macho host_str libonig.5.dylib onig_version
+6.9.10

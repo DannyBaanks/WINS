@@ -1,0 +1,7 @@
+2|the quick brown fox
+268435456
+exclusive
+4
+4
+8
+ok
