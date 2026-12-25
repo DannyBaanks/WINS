@@ -121,9 +121,11 @@ function winsPathDialect(cfg, env) {
     if (!device || !Array.isArray(device.folders)) { return; }
     const have = new Set(device.folders.map((f) => f && f.path));
     const base = url.replace(/[^/]+$/, '');
+    const dryRun = cfg.dryRun === true;
     const call = async (body) => {
       // Same headers, mode and credentials as the application's own call: a
       // different credentials mode fails the CORS preflight.
+      if (dryRun) { log('dry-run would call UpdateDesktopConfig:', JSON.stringify(body)); return; }
       const init = { method: 'POST', headers: reqInit.headers, body: JSON.stringify(body) };
       if (reqInit.credentials) { init.credentials = reqInit.credentials; }
       if (reqInit.mode) { init.mode = reqInit.mode; }
@@ -135,11 +137,30 @@ function winsPathDialect(cfg, env) {
       migrated.add(folder.path);
       const drive = toDrive(folder.path);
       migrating = migrating.then(async () => {
+        const needConnect = !have.has(drive);
+        const name = folder.name || folder.path.split('/').pop();
         try {
-          if (!have.has(drive)) {
-            await call({ action: 3, deviceId: LOCAL, folderPath: drive, folderName: folder.name || folder.path.split('/').pop() });
+          if (needConnect) {
+            await call({ action: 3, deviceId: LOCAL, folderPath: drive, folderName: name });
           }
-          await call({ action: 1, deviceId: LOCAL, folderPath: folder.path });
+          try {
+            await call({ action: 1, deviceId: LOCAL, folderPath: folder.path });
+          } catch (e) {
+            // The POSIX entry must not survive a half migration: either the
+            // drive twin is rolled back (folder left in its original POSIX
+            // form, retried later) or the inconsistency is reported loudly.
+            if (needConnect) {
+              try {
+                await call({ action: 1, deviceId: LOCAL, folderPath: drive });
+                log('folder migration rolled back, kept POSIX registration:', folder.path);
+              } catch (e2) {
+                log('INCONSISTENT folder registry: drive twin kept but POSIX entry survived:', folder.path, String(e), String(e2));
+              }
+            } else {
+              log('INCONSISTENT folder registry: duplicate registrations (POSIX + drive):', folder.path, String(e));
+            }
+            throw e;
+          }
           log('re-registered folder in device dialect:', folder.path);
         } catch (e) {
           migrated.delete(folder.path);

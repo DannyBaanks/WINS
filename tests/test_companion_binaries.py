@@ -171,6 +171,18 @@ class TestCompanionBinaryHealer(unittest.TestCase):
         res = os.system(f"bash -n '{host}'")
         self.assertEqual(res, 0, "generated shim must be syntactically valid bash")
 
+    def test_shim_kill_pattern_escapes_the_bridge_dot(self):
+        # pgrep -f treats its pattern as a regex: an unescaped dot in
+        # "wins-bridge-<name>.js" would also match e.g. "wins-bridge-<name>Xjs"
+        # and kill unrelated processes. The generated shim must escape it.
+        self._write_pe("agent.exe")
+        self.healer.heal(os.path.join(self.scratch, "resources"), app_id="myapp")
+        host = os.path.join(self.bin_dir, "agent")
+        with open(host) as f:
+            shim = f.read()
+        self.assertIn('pgrep -f "wins-bridge-agent[.]js"', shim)
+        self.assertNotIn('pgrep -f "wins-bridge-agent.js"', shim)
+
     def test_shim_sanitizes_unsupported_native_runtime_mode(self):
         self._write_pe("agent.exe")
         self.healer.heal(os.path.join(self.scratch, "resources"), app_id="myapp")

@@ -46,6 +46,7 @@ if (process.env.WINS_PATH_DIALECT !== '0') {
       roots: readRoots(),
       debug: process.env.WINS_PATH_DIALECT_DEBUG === '1',
       migrate: process.env.WINS_PATH_DIALECT_MIGRATE !== '0',
+      dryRun: process.env.WINS_PATH_DIALECT_DRY_RUN === '1',
     };
   });
   let crumbs = 0;

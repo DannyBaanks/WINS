@@ -533,7 +533,9 @@ WINS_BRIDGE_EOF
     # launcher PID is not the node process, which gets re-parented).
     kill_bridge() {
         local p
-        for p in $(pgrep -f "wins-bridge-@NAME@.js" 2>/dev/null); do
+        # The dot in the bridge name is a regex wildcard inside pgrep -f;
+        # escape it so only processes running this exact bridge match.
+        for p in $(pgrep -f "wins-bridge-@NAME@[.]js" 2>/dev/null); do
             if tr '\\0' '\\n' < "/proc/$p/environ" 2>/dev/null | grep -qx "MANUS_BRIDGE_PORT=$BRIDGE_PORT"; then
                 kill "$p" 2>/dev/null
             fi

@@ -157,6 +157,40 @@ class TestPathDialectHook(unittest.TestCase):
             "'https://x/s/GetDesktopDevices',{headers:{}},raw);await api.done();return calls")
         self.assertEqual([c["action"] for c in r], [3])
 
+    def test_failed_disconnect_rolls_back_the_connect(self):
+        # action 3 (connect drive) succeeds, action 1 (disconnect POSIX) fails:
+        # the drive twin must be disconnected again so the folder survives in
+        # its original POSIX form and migration retries later.
+        r = self.run_js(
+            "const calls=[];const raw=async(u,i)=>{const b=JSON.parse(i.body);calls.push(b);"
+            "return {ok:!(b.action===1&&b.folderPath==='/home/u/A')};};"
+            "api.scheduleMigration([{deviceId:'DEV',folders:[{path:'/home/u/A',name:'A'}]}],"
+            "'https://x/s/GetDesktopDevices',{headers:{}},raw);await api.done();return calls")
+        self.assertEqual([(c["action"], c["folderPath"]) for c in r], [
+            (3, "Z:\\home\\u\\A"), (1, "/home/u/A"), (1, "Z:\\home\\u\\A")])
+
+    def test_rollback_failure_reports_inconsistency_and_retries(self):
+        # Both the POSIX disconnect and the rollback fail: the folder must not
+        # be marked migrated so a later listing retries it.
+        r = self.run_js(
+            "const calls=[];const raw=async(u,i)=>{const b=JSON.parse(i.body);calls.push(b);"
+            "if(b.action===3){return {ok:true};} "
+            "if(b.action===1&&b.folderPath==='/home/u/A'){return {ok:false,status:500};} "
+            "if(b.action===1&&b.folderPath!=='/home/u/A'){return {ok:false,status:500};} "
+            "return {ok:true};};"
+            "api.scheduleMigration([{deviceId:'DEV',folders:[{path:'/home/u/A',name:'A'}]}],"
+            "'https://x/s/GetDesktopDevices',{headers:{}},raw);await api.done();return calls")
+        self.assertEqual([(c["action"], c["folderPath"]) for c in r], [
+            (3, "Z:\\home\\u\\A"), (1, "/home/u/A"), (1, "Z:\\home\\u\\A")])
+
+    def test_dry_run_makes_no_calls(self):
+        r = self.run_js(
+            "const dry=h({deviceId:'DEV',roots:['/home','/tmp'],dryRun:true},{global:{},noInstall:true});"
+            "const calls=[];const raw=async(u,i)=>{calls.push(JSON.parse(i.body));return {ok:true};};"
+            "dry.scheduleMigration([{deviceId:'DEV',folders:[{path:'/home/u/A',name:'A'}]}],"
+            "'https://x/s/GetDesktopDevices',{headers:{}},raw);await dry.done();return calls")
+        self.assertEqual(r, [])
+
 
 if __name__ == "__main__":
     unittest.main()
