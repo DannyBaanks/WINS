@@ -372,16 +372,32 @@ def _rpc_call(sock: socket.socket, method: str, params: Dict[str, Any],
 
 def sync_local_addon(addon_id: str, unix_socket_path: Optional[str] = None,
                      control_port: Optional[int] = None,
+                     control_token: Optional[str] = None,
                      timeout: float = 120.0) -> Dict[str, Any]:
     """Asks the operator to synchronise a local addon (JSON-RPC `addon.local.sync`)."""
     validate_addon_id(addon_id)
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) if unix_socket_path else socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
+        # settimeout covers connect too: without it, connecting to a dead
+        # port blocks until the kernel's TCP timeout (~130s) regardless of
+        # the RPC deadline.
+        sock.settimeout(min(timeout, 10.0) if timeout else 10.0)
         if unix_socket_path:
             sock.connect(unix_socket_path)
         else:
-            sock.connect(("127.0.0.1", int(control_port or 0)))
+            port = int(control_port or 0)
+            if not (0 < port < 65536):
+                return {"error": {"message": f"invalid control port: {control_port!r}"}}
+            sock.connect(("127.0.0.1", port))
+        if control_token:
+            # Shared-secret handshake: the bridge closes the socket unless the
+            # first line matches the token published by the launcher.
+            sock.sendall((control_token + "\n").encode("utf-8"))
         return _rpc_call(sock, "addon.local.sync", {"addonId": addon_id}, timeout=timeout)
+    except socket.timeout:
+        return {"error": {"message": "control channel connect/response timed out"}}
+    except OSError as e:
+        return {"error": {"message": f"control channel unreachable: {e}"}}
     finally:
         try:
             sock.close()
@@ -397,5 +413,17 @@ def discover_control_port(log_dir: str, name: str = "manus-computer-operator") -
     try:
         with open(path, "r", encoding="utf-8") as f:
             return int(f.read().strip())
+    except Exception:
+        return None
+
+
+def discover_control_token(log_dir: str, name: str = "manus-computer-operator") -> Optional[str]:
+    """Reads the control token published by the WINS companion shim."""
+    path = os.path.join(os.path.expanduser(log_dir), f"{name}-control.token")
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return f.read().strip()
     except Exception:
         return None

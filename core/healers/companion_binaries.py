@@ -56,6 +56,7 @@ const fs = require('fs');
 const pipe = process.env.MANUS_BRIDGE_PIPE;
 const port = Number(process.env.MANUS_BRIDGE_PORT);
 const controlPort = Number(process.env.MANUS_BRIDGE_CONTROL_PORT || 0);
+const controlToken = process.env.MANUS_BRIDGE_CONTROL_TOKEN || '';
 const pidfile = process.env.MANUS_BRIDGE_PIDFILE;
 
 // POSIX absolute path -> Windows drive path (Wine maps Z: to the real root).
@@ -130,6 +131,7 @@ let pipeConn = null;
 let closed = false;
 let connected = false;
 const backlog = [];           // [line, origin] received before the pipe was up
+const pendingResponses = []; // pipe answers that arrived before their channel existed
 const startedAt = Date.now();
 
 function writePidfile() {
@@ -182,15 +184,48 @@ function deliver(line) {
     }
     channels.delete(parsed.id);
   }
-  if (!target) { return; }
+  if (!target || !target.writable) {
+    // The pipe can be served before the desktop takes the primary TCP
+    // slot (or before a control client connects). Answers are dropped
+    // today, and a dropped answer hangs that channel forever: the desktop
+    // waits for a response the operator will never resend. Hold them and
+    // flush on attach.
+    if (pendingResponses.length < 1024) {
+      dbg('bridge: hold (no target) pipe answer: ' + line.slice(0, 120));
+      pendingResponses.push(line);
+    } else {
+      dbg('bridge: drop (no target, overflow) pipe answer: ' + line.slice(0, 120));
+    }
+    return;
+  }
   try { target.write(rewriteLine(line, false) + '\n'); } catch (e) { console.error('bridge: write failed: ' + e.message); }
+}
+
+function flushPendingResponses() {
+  for (const line of pendingResponses.splice(0)) { deliver(line); }
 }
 
 function attachClient(socket, name) {
   socket.setEncoding('utf8');
   let buffer = '';
+  let authorized = name !== CONTROL || !controlToken;
   socket.on('data', (chunk) => {
     buffer += chunk;
+    if (!authorized) {
+      const index = buffer.indexOf('\n');
+      if (index === -1) {
+        if (buffer.length > 4096) { socket.destroy(); }
+        return;
+      }
+      if (buffer.slice(0, index).trim() !== controlToken) {
+        console.error('bridge: control client rejected (bad token)');
+        socket.destroy();
+        return;
+      }
+      buffer = buffer.slice(index + 1);
+      authorized = true;
+      flushPendingResponses();
+    }
     let index;
     while ((index = buffer.indexOf('\n')) !== -1) {
       const line = buffer.slice(0, index).trim();
@@ -241,7 +276,11 @@ function connectPipe() {
 function main() {
   writePidfile();
   const srv = net.createServer((c) => {
-    if (!primary) { primary = c; attachClient(c, PRIMARY); }
+    if (!primary) {
+      primary = c;
+      attachClient(c, PRIMARY);
+      flushPendingResponses();
+    }
     else { c.destroy(); }
   });
   srv.listen(port, '127.0.0.1');
@@ -255,6 +294,8 @@ function main() {
       });
       controlSrv.on('error', (e) => { console.error('bridge control: ' + e.message); });
       controlSrv.listen(controlPort, '127.0.0.1');
+      // Held control answers flush in attachClient once the client's token
+      // is verified, not here: this handler runs before any auth was seen.
     } catch (e) {
       console.error('bridge control: ' + e.message);
     }
@@ -427,11 +468,22 @@ WINS_BRIDGE_EOF
         fi
     done
     if [ -n "$CONTROL_PORT" ]; then
+        # Shared-secret handshake for the control channel: without it, any
+        # local process could issue operator host calls through the bridge.
+        # Published 0600 beside the port; the client sends it as its first line.
+        CONTROL_TOKEN_FILE="$LOG_DIR/@NAME@-control.token"
+        CONTROL_TOKEN="$(head -c 32 /dev/urandom 2>/dev/null | od -An -tx1 2>/dev/null | tr -d ' \n')"
+        if [ -z "$CONTROL_TOKEN" ]; then
+            CONTROL_TOKEN="$$-$(date +%s%N 2>/dev/null)"
+        fi
         export MANUS_BRIDGE_CONTROL_PORT="$CONTROL_PORT"
+        export MANUS_BRIDGE_CONTROL_TOKEN="$CONTROL_TOKEN"
+        printf '%s' "$CONTROL_TOKEN" > "$CONTROL_TOKEN_FILE"
+        chmod 600 "$CONTROL_TOKEN_FILE"
         printf '%s' "$CONTROL_PORT" > "$CONTROL_PORT_FILE"
         chmod 600 "$CONTROL_PORT_FILE"
     else
-        rm -f "$CONTROL_PORT_FILE"
+        rm -f "$CONTROL_PORT_FILE" "$LOG_DIR/@NAME@-control.token"
     fi
 
     # Instance sweep. Every Wine process of an instance carries this

@@ -22,7 +22,7 @@ from core.tester import CleanroomTester
 from core.healers.companion_binaries import CompanionBinaryHealer
 from core.port_context import PortContext
 from core.healers.path_dialect import PathDialectHealer
-from core.local_addon import LocalAddonProject, MetaServer, sync_local_addon, discover_control_port
+from core.local_addon import LocalAddonProject, MetaServer, sync_local_addon, discover_control_port, discover_control_token
 
 RECIPES = [
     ElectronRecipe(),
@@ -205,11 +205,13 @@ def cmd_local_addon(args):
     sync_result = None
     if args.sync:
         control_port = discover_control_port(args.log_dir, args.control_name)
+        control_token = discover_control_token(args.log_dir, args.control_name)
         unix_sock = os.path.expanduser(args.unix_socket) if args.unix_socket else None
         if unix_sock and os.path.exists(unix_sock):
             sync_result = sync_local_addon(args.addon_id, unix_socket_path=unix_sock)
         elif control_port:
-            sync_result = sync_local_addon(args.addon_id, control_port=control_port)
+            sync_result = sync_local_addon(args.addon_id, control_port=control_port,
+                                           control_token=control_token)
         else:
             message = ("No operator local API reachable "
                        "(start the operator with the WINS bridge or pass --unix-socket).")
@@ -238,6 +240,12 @@ def cmd_local_addon(args):
 
     if args.json:
         print(json.dumps({"written": written, "sync": sync_result}, indent=2))
+    # A failed sync must not exit 0: agents consuming the exit code (and
+    # `wins local-addon --sync && ...` chains) treated a reported error as
+    # success.
+    if sync_result is not None and sync_result.get("error"):
+        return 1
+    return 0
 
 def cmd_list(args):
     print("\nAvailable WINS Transmutation Recipes:")
